@@ -2,6 +2,7 @@
 
 #include "audio.h"
 #include "project.h"
+#include "theme.h"
 
 #include <QMainWindow>
 
@@ -18,7 +19,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit MainWindow(QWidget *parent = nullptr);
+    explicit MainWindow(ThemeController &themeController, QWidget *parent = nullptr);
     ~MainWindow() override;
 
 protected:
@@ -58,6 +59,7 @@ private:
     void showAbout();
 
     Project m_project;
+    ThemeController &m_themeController;
     AudioPlayer m_player;
     QString m_filePath;
     bool m_modified = false;

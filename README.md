@@ -11,6 +11,7 @@ Project repository: <https://github.com/cmbsolver/hertzlocker>
 - Finite section repeats, per-chunk repeats to the original piece end, and playback-only whole-piece looping.
 - Versioned JSON project files, selection-based playback/export, and 24-bit PCM WAV export.
 - Selectable-bitrate MP3 export through the in-process LGPL LAME library when its development files are present at build time.
+- System, light, and dark appearances, with the selected preference remembered independently of project files.
 
 ## Build from source
 
@@ -35,6 +36,8 @@ The supported release baselines are Windows 11, macOS 14, and Ubuntu 22.04. Buil
 3. Drag chunks to reorder or move them between tracks. Right-click a chunk for editing, deletion, or repeat-to-piece-end. Use the row controls for volume, stereo pan, mute, and solo.
 4. Click the timeline to position playback or drag to select a section. Use **Repeat region…** to set a finite start-inclusive/end-exclusive region and total play count.
 5. Save as a `.hertzlocker.json` project. Export creates one mixed WAV or MP3 file; a selected timeline range is exported when present.
+
+Choose **View > Appearance** to follow the system appearance or switch immediately to Light or Dark. The choice is saved as an application preference and does not modify the current project.
 
 Frequencies at or above half the selected sample rate are warned about but are allowed. Playback checks the audio device's supported format and asks for a different choice when the rate is unsupported. Mono output ignores pan; clipping is not automatically reduced.
 

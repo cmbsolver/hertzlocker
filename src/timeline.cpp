@@ -119,7 +119,10 @@ void TimelineWidget::paintEvent(QPaintEvent *)
             const int left = LabelWidth + static_cast<int>(std::floor(start * PixelsPerSecond));
             const int right = LabelWidth + static_cast<int>(std::ceil(end * PixelsPerSecond));
             QRect chunkRect(left + 2, top + 10, std::max(6, right - left - 4), RowHeight - 20);
-            const QColor color = chunk.rest ? QColor(135, 135, 135) : QColor(65, 135, 195);
+            const bool darkAppearance = palette().color(QPalette::Window).lightness() < 128;
+            const QColor color = chunk.rest
+                ? (darkAppearance ? QColor(95, 105, 119) : QColor(91, 100, 112))
+                : (darkAppearance ? QColor(47, 118, 170) : QColor(42, 101, 154));
             painter.setBrush(color);
             painter.setPen(QPen(color.darker(135), 1));
             painter.drawRoundedRect(chunkRect, 4, 4);
@@ -148,8 +151,9 @@ void TimelineWidget::paintEvent(QPaintEvent *)
     if (hasSelection()) {
         const int left = LabelWidth + static_cast<int>(m_selectionStartSeconds * PixelsPerSecond);
         const int right = LabelWidth + static_cast<int>(m_selectionEndSeconds * PixelsPerSecond);
-        painter.fillRect(QRect(left, HeaderHeight, std::max(1, right - left), height() - HeaderHeight),
-                         QColor(80, 145, 230, 55));
+        QColor selectionColor = palette().color(QPalette::Highlight);
+        selectionColor.setAlpha(70);
+        painter.fillRect(QRect(left, HeaderHeight, std::max(1, right - left), height() - HeaderHeight), selectionColor);
     }
     const int markerX = LabelWidth + static_cast<int>(m_positionSeconds * PixelsPerSecond);
     painter.fillRect(QRect(markerX - 1, HeaderHeight, 3, height() - HeaderHeight), QColor(220, 55, 55, 190));

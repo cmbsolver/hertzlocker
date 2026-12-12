@@ -3,6 +3,7 @@
 #include "timeline.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -207,8 +208,9 @@ QString displayDuration(double seconds)
 
 } // namespace
 
-MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent)
+MainWindow::MainWindow(ThemeController &themeController, QWidget *parent)
+    : QMainWindow(parent),
+      m_themeController(themeController)
 {
     setWindowTitle(QStringLiteral("Hertzlocker"));
     resize(1200, 760);
@@ -255,6 +257,28 @@ void MainWindow::createMenus()
     QMenu *edit = menuBar()->addMenu(QStringLiteral("&Edit"));
     edit->addAction(QStringLiteral("Add track"), this, &MainWindow::addTrack);
     edit->addAction(QStringLiteral("Add chunk to selected track"), this, [this] { addChunk(m_selectedTrack); });
+
+    QMenu *view = menuBar()->addMenu(QStringLiteral("&View"));
+    QMenu *appearance = view->addMenu(QStringLiteral("Appearance"));
+    appearance->setObjectName(QStringLiteral("appearanceMenu"));
+    auto *appearanceGroup = new QActionGroup(appearance);
+    appearanceGroup->setExclusive(true);
+    const auto addAppearanceAction = [this, appearance, appearanceGroup](const QString &text,
+                                                                          const QString &name,
+                                                                          ThemeController::Appearance value) {
+        QAction *action = appearance->addAction(text);
+        action->setObjectName(name);
+        action->setCheckable(true);
+        action->setChecked(m_themeController.appearance() == value);
+        appearanceGroup->addAction(action);
+        connect(action, &QAction::triggered, this, [this, value] { m_themeController.setAppearance(value); });
+        connect(&m_themeController, &ThemeController::appearanceChanged, action, [action, value](ThemeController::Appearance current) {
+            action->setChecked(current == value);
+        });
+    };
+    addAppearanceAction(QStringLiteral("System"), QStringLiteral("appearanceSystem"), ThemeController::Appearance::System);
+    addAppearanceAction(QStringLiteral("Light"), QStringLiteral("appearanceLight"), ThemeController::Appearance::Light);
+    addAppearanceAction(QStringLiteral("Dark"), QStringLiteral("appearanceDark"), ThemeController::Appearance::Dark);
 
     QMenu *help = menuBar()->addMenu(QStringLiteral("&Help"));
     help->addAction(QStringLiteral("&About"), this, &MainWindow::showAbout);

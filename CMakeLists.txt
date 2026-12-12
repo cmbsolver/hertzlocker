@@ -34,13 +34,19 @@ else()
     message(STATUS "LAME development files not found; in-process MP3 encoding will be unavailable")
 endif()
 
-set(HERTZLOCKER_SOURCES src/main.cpp src/mainwindow.cpp src/timeline.cpp)
+add_library(hertzlocker_ui
+    src/mainwindow.cpp
+    src/theme.cpp
+    src/timeline.cpp
+)
+target_link_libraries(hertzlocker_ui PUBLIC hertzlocker_core Qt6::Widgets)
+
 if(APPLE)
-    add_executable(hertzlocker MACOSX_BUNDLE ${HERTZLOCKER_SOURCES})
+    add_executable(hertzlocker MACOSX_BUNDLE src/main.cpp)
 else()
-    add_executable(hertzlocker ${HERTZLOCKER_SOURCES})
+    add_executable(hertzlocker src/main.cpp)
 endif()
-target_link_libraries(hertzlocker PRIVATE hertzlocker_core Qt6::Widgets)
+target_link_libraries(hertzlocker PRIVATE hertzlocker_ui)
 
 install(TARGETS hertzlocker
     BUNDLE DESTINATION .
@@ -58,4 +64,9 @@ if(BUILD_TESTING)
     add_executable(hertzlocker_audio_tests tests/test_audio.cpp)
     target_link_libraries(hertzlocker_audio_tests PRIVATE hertzlocker_core Qt6::Test)
     add_test(NAME hertzlocker_audio_tests COMMAND hertzlocker_audio_tests)
+
+    add_executable(hertzlocker_theme_tests tests/test_theme.cpp)
+    target_link_libraries(hertzlocker_theme_tests PRIVATE hertzlocker_ui Qt6::Test)
+    add_test(NAME hertzlocker_theme_tests COMMAND hertzlocker_theme_tests)
+    set_tests_properties(hertzlocker_theme_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
