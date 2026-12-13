@@ -6,10 +6,11 @@ Project repository: <https://github.com/cmbsolver/hertzlocker>
 
 ## Features
 
-- Multiple concurrent tracks with editable tone/rest chunks, volume, pan, mute, and solo.
+- Multiple concurrent tracks with editable tone/rest chunks, draggable and numerically editable volume and pan, renameable track/chunk labels, mute, and solo.
 - Configurable tempo, time signature, and audio sample rate (48 kHz initially).
 - Finite section repeats, per-chunk repeats to the original piece end, and playback-only whole-piece looping.
 - Versioned JSON project files, selection-based playback/export, and 24-bit PCM WAV export.
+- CSV chunk import with track placement, labels, beat lengths, and frequencies.
 - Selectable-bitrate MP3 export through the in-process LGPL LAME library when its development files are present at build time.
 - System, light, and dark appearances, with the selected preference remembered independently of project files.
 
@@ -32,10 +33,13 @@ The supported release baselines are Windows 11, macOS 14, and Ubuntu 22.04. Buil
 ## Basic use
 
 1. Set tempo, time signature, and sample rate in the top controls.
-2. Click **Add track**, or drag **New chunk** onto a track. In the dialog choose a tone or rest and enter its duration in beats; tone frequencies display to 0.01 Hz.
-3. Drag chunks to reorder or move them between tracks. Right-click a chunk for editing, deletion, or repeat-to-piece-end. Use the row controls for volume, stereo pan, mute, and solo.
+2. Click **Add track**, or click **New chunk** to choose its destination track; dragging **New chunk** onto a row preselects that track. Right-click a track and choose **Add chunk to this track…** to create one there directly. In the dialog choose a tone or rest and enter its duration in beats; tone frequencies display to 0.01 Hz.
+3. Drag chunks to reorder them or move them between tracks; the target row and insertion point are highlighted while dragging. Right-click a chunk for editing, deletion, or repeat-to-piece-end; edit its optional label in the chunk dialog. Use the row sliders or numeric fields for volume and stereo pan (`-1` is left, `0` is center, `+1` is right), and right-click a track to rename or add a chunk; mute and solo remain in the row controls.
 4. Click the timeline to position playback or drag to select a section. Use **Repeat region…** to set a finite start-inclusive/end-exclusive region and total play count.
+   The transport row provides icon buttons with tooltips, plus marker navigation to the start or end and backward/forward steps of 30 seconds or 1 second. Navigation clamps to the piece; playback continues from the new marker, and a selected range applies when the marker is inside it.
 5. Save as a `.hertzlocker.json` project. Export creates one mixed WAV or MP3 file; a selected timeline range is exported when present.
+
+Choose **File > Import CSV…** to append chunks from a UTF-8 comma-separated file. Each row has four columns: one-based track number, chunk label, duration in beats, and frequency in hertz; frequency `0` creates a rest. An optional first row may be `track,label,beats,frequency`. Quote fields containing commas, line breaks, or double quotes using standard CSV quoting. Existing tracks and project settings are preserved, and missing tracks are created as `Track N` up to track 1024. The complete file is validated before import, so invalid rows do not partially change the project.
 
 Choose **View > Appearance** to follow the system appearance or switch immediately to Light or Dark. The choice is saved as an application preference and does not modify the current project.
 

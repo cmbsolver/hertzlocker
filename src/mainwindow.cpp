@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 
+#include "csvimport.h"
 #include "timeline.h"
 
 #include <QAction>
@@ -29,6 +30,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -87,7 +89,7 @@ private:
 
 class ChunkDialog final : public QDialog {
 public:
-    ChunkDialog(const Chunk *existing, QWidget *parent)
+    ChunkDialog(const Chunk *existing, const QVector<Track> &tracks, int selectedTrackIndex, QWidget *parent)
         : QDialog(parent)
     {
         setWindowTitle(existing ? QStringLiteral("Edit chunk") : QStringLiteral("New chunk"));
@@ -96,18 +98,34 @@ public:
         m_type = new QComboBox(this);
         m_type->addItem(QStringLiteral("Tone"), false);
         m_type->addItem(QStringLiteral("Rest"), true);
+        m_label = new QLineEdit(this);
+        m_label->setObjectName(QStringLiteral("chunkLabelEdit"));
+        m_label->setPlaceholderText(QStringLiteral("Automatic description"));
+        if (!existing) {
+            m_track = new QComboBox(this);
+            m_track->setObjectName(QStringLiteral("chunkTrackSelector"));
+            for (int trackIndex = 0; trackIndex < tracks.size(); ++trackIndex) {
+                const QString trackName = tracks.at(trackIndex).name.isEmpty()
+                    ? QStringLiteral("Track %1").arg(trackIndex + 1) : tracks.at(trackIndex).name;
+                m_track->addItem(QStringLiteral("%1 — %2").arg(trackIndex + 1).arg(trackName), trackIndex);
+            }
+            m_track->setCurrentIndex(std::clamp(selectedTrackIndex, 0, m_track->count() - 1));
+            form->addRow(QStringLiteral("Track"), m_track);
+        }
         m_frequency = new QDoubleSpinBox(this);
         m_frequency->setRange(0.01, std::numeric_limits<double>::max());
         m_frequency->setDecimals(2);
         m_frequency->setSingleStep(1.0);
         m_frequency->setSuffix(QStringLiteral(" Hz"));
         m_beats = new QDoubleSpinBox(this);
+        m_beats->setObjectName(QStringLiteral("chunkDurationEdit"));
         m_beats->setRange(0.001, 1000000.0);
         m_beats->setDecimals(3);
         m_beats->setSingleStep(0.25);
         m_beats->setSuffix(QStringLiteral(" beats"));
         m_repeat = new QCheckBox(QStringLiteral("Repeat this chunk until the piece ends"), this);
         form->addRow(QStringLiteral("Chunk type"), m_type);
+        form->addRow(QStringLiteral("Label (optional)"), m_label);
         form->addRow(QStringLiteral("Frequency"), m_frequency);
         form->addRow(QStringLiteral("Duration"), m_beats);
         layout->addLayout(form);
@@ -121,6 +139,7 @@ public:
         });
         if (existing) {
             m_type->setCurrentIndex(existing->rest ? 1 : 0);
+            m_label->setText(existing->label);
             m_frequency->setValue(existing->frequencyHz);
             m_beats->setValue(existing->beats);
             m_repeat->setChecked(existing->repeatUntilEnd);
@@ -129,11 +148,19 @@ public:
 
     Chunk chunk() const
     {
-        return {m_frequency->value(), m_beats->value(), m_type->currentData().toBool(), m_repeat->isChecked()};
+        return {m_frequency->value(), m_beats->value(), m_type->currentData().toBool(),
+                m_repeat->isChecked(), m_label->text().trimmed()};
+    }
+
+    int trackIndex() const
+    {
+        return m_track ? m_track->currentData().toInt() : -1;
     }
 
 private:
     QComboBox *m_type = nullptr;
+    QComboBox *m_track = nullptr;
+    QLineEdit *m_label = nullptr;
     QDoubleSpinBox *m_frequency = nullptr;
     QDoubleSpinBox *m_beats = nullptr;
     QCheckBox *m_repeat = nullptr;
@@ -250,6 +277,8 @@ void MainWindow::createMenus()
     });
     addShortcutAction(file, QStringLiteral("Save &As…"), QKeySequence::SaveAs, [this] { saveProjectAs(); });
     file->addSeparator();
+    QAction *importCsvAction = file->addAction(QStringLiteral("Import CSV…"), this, &MainWindow::importCsv);
+    importCsvAction->setObjectName(QStringLiteral("importCsvAction"));
     file->addAction(QStringLiteral("&Export audio…"), this, &MainWindow::exportAudio);
     file->addSeparator();
     addShortcutAction(file, QStringLiteral("E&xit"), QKeySequence::Quit, [this] { close(); });
@@ -279,6 +308,7 @@ void MainWindow::createMenus()
     addAppearanceAction(QStringLiteral("System"), QStringLiteral("appearanceSystem"), ThemeController::Appearance::System);
     addAppearanceAction(QStringLiteral("Light"), QStringLiteral("appearanceLight"), ThemeController::Appearance::Light);
     addAppearanceAction(QStringLiteral("Dark"), QStringLiteral("appearanceDark"), ThemeController::Appearance::Dark);
+    connect(&m_themeController, &ThemeController::appearanceChanged, this, [this] { updateTransportIcons(); });
 
     QMenu *help = menuBar()->addMenu(QStringLiteral("&Help"));
     help->addAction(QStringLiteral("&About"), this, &MainWindow::showAbout);
@@ -315,24 +345,56 @@ void MainWindow::createUi()
     settings->addWidget(m_sampleRate);
     settings->addStretch();
     auto *addTrackButton = new QPushButton(QStringLiteral("Add track"), central);
+    addTrackButton->setObjectName(QStringLiteral("addTrackButton"));
     auto *newChunkButton = new ChunkToolButton(central);
+    newChunkButton->setObjectName(QStringLiteral("newChunkButton"));
     settings->addWidget(addTrackButton);
     settings->addWidget(newChunkButton);
     layout->addLayout(settings);
 
     auto *transport = new QHBoxLayout;
-    auto *playButton = new QPushButton(QStringLiteral("Play"), central);
-    auto *fromStartButton = new QPushButton(QStringLiteral("Play from start"), central);
-    auto *pauseButton = new QPushButton(QStringLiteral("Pause / Resume"), central);
-    auto *stopButton = new QPushButton(QStringLiteral("Stop"), central);
-    auto *repeatButton = new QPushButton(QStringLiteral("Repeat region…"), central);
+    const auto addTransportButton = [this, central, transport](const QString &objectName, const QString &text,
+                                                                QStyle::StandardPixmap icon, const QString &tooltip,
+                                                                const QString &accessibleName,
+                                                                QStyle::StandardPixmap pausedIcon = QStyle::SP_CustomBase) {
+        auto *button = new QPushButton(text, central);
+        button->setObjectName(objectName);
+        button->setProperty("standardIcon", static_cast<int>(icon));
+        if (pausedIcon != QStyle::SP_CustomBase) {
+            button->setProperty("pausedStandardIcon", static_cast<int>(pausedIcon));
+        }
+        button->setIconSize(QSize(20, 20));
+        button->setToolTip(tooltip);
+        button->setAccessibleName(accessibleName);
+        transport->addWidget(button);
+        return button;
+    };
+    auto *playButton = addTransportButton(QStringLiteral("playButton"), QString(), QStyle::SP_MediaPlay,
+                                         QStringLiteral("Play from the current marker"), QStringLiteral("Play"));
+    auto *fromStartButton = addTransportButton(QStringLiteral("fromStartButton"), QString(), QStyle::SP_MediaSkipBackward,
+                                               QStringLiteral("Play from the start"), QStringLiteral("Play from start"));
+    auto *pauseButton = addTransportButton(QStringLiteral("pauseButton"), QString(), QStyle::SP_MediaPause,
+                                           QStringLiteral("Pause playback"), QStringLiteral("Pause or resume playback"),
+                                           QStyle::SP_MediaPlay);
+    auto *stopButton = addTransportButton(QStringLiteral("stopButton"), QString(), QStyle::SP_MediaStop,
+                                          QStringLiteral("Stop playback and return to the start"), QStringLiteral("Stop"));
+    auto *seekStartButton = addTransportButton(QStringLiteral("seekStartButton"), QString(), QStyle::SP_MediaSkipBackward,
+                                               QStringLiteral("Move the marker to the start"), QStringLiteral("Go to start"));
+    auto *back30Button = addTransportButton(QStringLiteral("back30Button"), QStringLiteral("−30s"), QStyle::SP_MediaSeekBackward,
+                                            QStringLiteral("Move the marker back 30 seconds"), QStringLiteral("Back 30 seconds"));
+    auto *back1Button = addTransportButton(QStringLiteral("back1Button"), QStringLiteral("−1s"), QStyle::SP_MediaSeekBackward,
+                                           QStringLiteral("Move the marker back 1 second"), QStringLiteral("Back 1 second"));
+    auto *forward1Button = addTransportButton(QStringLiteral("forward1Button"), QStringLiteral("+1s"), QStyle::SP_MediaSeekForward,
+                                              QStringLiteral("Move the marker forward 1 second"), QStringLiteral("Forward 1 second"));
+    auto *forward30Button = addTransportButton(QStringLiteral("forward30Button"), QStringLiteral("+30s"), QStyle::SP_MediaSeekForward,
+                                               QStringLiteral("Move the marker forward 30 seconds"), QStringLiteral("Forward 30 seconds"));
+    auto *seekEndButton = addTransportButton(QStringLiteral("seekEndButton"), QString(), QStyle::SP_MediaSkipForward,
+                                             QStringLiteral("Move the marker to the end"), QStringLiteral("Go to end"));
+    auto *repeatButton = addTransportButton(QStringLiteral("repeatButton"), QString(), QStyle::SP_BrowserReload,
+                                            QStringLiteral("Configure a repeated section"), QStringLiteral("Repeat region"));
     m_loopCheck = new QCheckBox(QStringLiteral("Loop whole piece"), central);
     m_counter = new QLabel(central);
-    transport->addWidget(playButton);
-    transport->addWidget(fromStartButton);
-    transport->addWidget(pauseButton);
-    transport->addWidget(stopButton);
-    transport->addWidget(repeatButton);
+    m_counter->setObjectName(QStringLiteral("positionCounter"));
     transport->addWidget(m_loopCheck);
     transport->addStretch();
     transport->addWidget(m_counter);
@@ -352,11 +414,18 @@ void MainWindow::createUi()
     connect(fromStartButton, &QPushButton::clicked, this, [this] {
         m_positionSeconds = 0.0;
         m_timeline->setPosition(0.0);
+        updateStatus();
         play();
     });
     connect(pauseButton, &QPushButton::clicked, this, &MainWindow::pauseOrResume);
     connect(stopButton, &QPushButton::clicked, this, &MainWindow::stopPlayback);
     connect(repeatButton, &QPushButton::clicked, this, &MainWindow::configureRepeatRegion);
+    connect(seekStartButton, &QPushButton::clicked, this, [this] { seekTo(0.0); });
+    connect(seekEndButton, &QPushButton::clicked, this, [this] { seekTo(pieceDurationSeconds(m_project)); });
+    connect(back30Button, &QPushButton::clicked, this, [this] { seekBy(-30.0); });
+    connect(back1Button, &QPushButton::clicked, this, [this] { seekBy(-1.0); });
+    connect(forward1Button, &QPushButton::clicked, this, [this] { seekBy(1.0); });
+    connect(forward30Button, &QPushButton::clicked, this, [this] { seekBy(30.0); });
     connect(m_loopCheck, &QCheckBox::toggled, this, [this](bool checked) {
         m_project.wholePieceLoop = checked;
         markChanged();
@@ -381,6 +450,7 @@ void MainWindow::createUi()
             markChanged();
         }
     });
+    updateTransportIcons();
 }
 
 void MainWindow::connectTimeline()
@@ -404,7 +474,9 @@ void MainWindow::connectTimeline()
     connect(m_timeline, &TimelineWidget::chunkRepeatToggled, this, &MainWindow::toggleChunkRepeat);
     connect(m_timeline, &TimelineWidget::chunkMoved, this, &MainWindow::moveChunk);
     connect(m_timeline, &TimelineWidget::trackAddedRequested, this, &MainWindow::addTrack);
+    connect(m_timeline, &TimelineWidget::trackAddChunkRequested, this, &MainWindow::addChunk);
     connect(m_timeline, &TimelineWidget::trackDeleteRequested, this, &MainWindow::deleteTrack);
+    connect(m_timeline, &TimelineWidget::trackRenameRequested, this, &MainWindow::renameTrack);
     connect(m_timeline, &TimelineWidget::trackMuteToggled, this, &MainWindow::toggleTrackMute);
     connect(m_timeline, &TimelineWidget::trackSoloToggled, this, &MainWindow::toggleTrackSolo);
     connect(m_timeline, &TimelineWidget::trackVolumeChanged, this, &MainWindow::setTrackVolume);
@@ -526,6 +598,33 @@ void MainWindow::openProject()
     }
 }
 
+void MainWindow::importCsv()
+{
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Import CSV"), QString(),
+                                                      QStringLiteral("CSV files (*.csv);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::critical(this, QStringLiteral("CSV import failed"), file.errorString());
+        return;
+    }
+
+    Project importedProject = m_project;
+    QString error;
+    if (!importCsvIntoProject(file.readAll(), &importedProject, &error)) {
+        QMessageBox::critical(this, QStringLiteral("CSV import failed"), error);
+        return;
+    }
+
+    m_project = std::move(importedProject);
+    m_selectedTrack = std::clamp(m_selectedTrack, 0, static_cast<int>(m_project.tracks.size()) - 1);
+    markChanged();
+    statusBar()->showMessage(QStringLiteral("Imported CSV chunks"), 5000);
+}
+
 void MainWindow::newProject()
 {
     if (!confirmUnsavedChanges()) {
@@ -615,13 +714,40 @@ void MainWindow::deleteTrack(int trackIndex)
     markChanged();
 }
 
-void MainWindow::addChunk(int trackIndex)
+void MainWindow::renameTrack(int trackIndex)
 {
     if (trackIndex < 0 || trackIndex >= m_project.tracks.size()) {
         return;
     }
-    ChunkDialog dialog(nullptr, this);
+    Track &track = m_project.tracks[trackIndex];
+    const QString currentName = track.name.isEmpty()
+        ? QStringLiteral("Track %1").arg(trackIndex + 1) : track.name;
+    bool accepted = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("Rename track"), QStringLiteral("Track name"),
+                                               QLineEdit::Normal, currentName, &accepted).trimmed();
+    if (!accepted || name == track.name) {
+        return;
+    }
+    track.name = name;
+    markChanged();
+}
+
+void MainWindow::addChunk(int trackIndex)
+{
+    if (m_project.tracks.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("No tracks"),
+                                 QStringLiteral("Add a track before creating a chunk."));
+        return;
+    }
+    if (trackIndex < 0 || trackIndex >= m_project.tracks.size()) {
+        trackIndex = std::clamp(m_selectedTrack, 0, static_cast<int>(m_project.tracks.size()) - 1);
+    }
+    ChunkDialog dialog(nullptr, m_project.tracks, trackIndex, this);
     if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const int destinationTrack = dialog.trackIndex();
+    if (destinationTrack < 0 || destinationTrack >= m_project.tracks.size()) {
         return;
     }
     const Chunk chunk = dialog.chunk();
@@ -629,7 +755,8 @@ void MainWindow::addChunk(int trackIndex)
         QMessageBox::warning(this, QStringLiteral("Frequency warning"),
                              QStringLiteral("This frequency is at or above half the sample rate and cannot be reproduced faithfully. It will still be accepted."));
     }
-    m_project.tracks[trackIndex].chunks.append(chunk);
+    m_project.tracks[destinationTrack].chunks.append(chunk);
+    m_selectedTrack = destinationTrack;
     markChanged();
 }
 
@@ -640,7 +767,7 @@ void MainWindow::editChunk(int trackIndex, int chunkIndex)
         return;
     }
     const Chunk existing = m_project.tracks.at(trackIndex).chunks.at(chunkIndex);
-    ChunkDialog dialog(&existing, this);
+    ChunkDialog dialog(&existing, m_project.tracks, trackIndex, this);
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
@@ -667,6 +794,10 @@ void MainWindow::moveChunk(int fromTrack, int fromChunk, int toTrack, int toChun
 {
     if (fromTrack < 0 || fromTrack >= m_project.tracks.size() || toTrack < 0 || toTrack >= m_project.tracks.size()
         || fromChunk < 0 || fromChunk >= m_project.tracks.at(fromTrack).chunks.size()) {
+        return;
+    }
+    toChunk = std::clamp(toChunk, 0, static_cast<int>(m_project.tracks.at(toTrack).chunks.size()));
+    if (fromTrack == toTrack && (toChunk == fromChunk || toChunk == fromChunk + 1)) {
         return;
     }
     Chunk chunk = m_project.tracks[fromTrack].chunks.takeAt(fromChunk);
@@ -733,17 +864,22 @@ void MainWindow::play()
         return;
     }
     m_player.stop();
+    m_playbackTimer->stop();
+    m_wasPlaying = false;
+    m_isPaused = false;
     AudioRenderOptions options = renderOptions(!m_project.wholePieceLoop);
     m_playbackEndSeconds = options.endSeconds;
     warnForAliasing(options.sampleRate);
     QString error;
     if (!m_player.play(m_project, options, &error)) {
+        updateTransportIcons();
         QMessageBox::warning(this, QStringLiteral("Playback unavailable"), error);
         return;
     }
     m_isPaused = false;
     m_wasPlaying = true;
     m_playbackTimer->start();
+    updateTransportIcons();
 }
 
 void MainWindow::warnForAliasing(int sampleRate)
@@ -771,6 +907,7 @@ void MainWindow::pauseOrResume()
         m_player.pause();
         m_isPaused = true;
     }
+    updateTransportIcons();
 }
 
 void MainWindow::stopPlayback()
@@ -782,6 +919,65 @@ void MainWindow::stopPlayback()
     m_positionSeconds = 0.0;
     m_timeline->setPosition(0.0);
     updateStatus();
+    updateTransportIcons();
+}
+
+void MainWindow::seekTo(double seconds)
+{
+    const double duration = pieceDurationSeconds(m_project);
+    const double target = std::clamp(seconds, 0.0, duration);
+    const bool wasPlaying = m_wasPlaying;
+    const bool wasPaused = m_isPaused;
+    if (wasPlaying) {
+        m_player.stop();
+        m_playbackTimer->stop();
+        m_wasPlaying = false;
+        m_isPaused = false;
+    }
+
+    m_positionSeconds = target;
+    m_timeline->setPosition(target);
+    updateStatus();
+    if (target >= duration || !wasPlaying) {
+        if (target >= duration) {
+            m_player.stop();
+            m_playbackTimer->stop();
+            m_wasPlaying = false;
+            m_isPaused = false;
+        }
+        updateTransportIcons();
+        return;
+    }
+
+    play();
+    if (m_wasPlaying && wasPaused) {
+        m_player.pause();
+        m_isPaused = true;
+        updateTransportIcons();
+    }
+}
+
+void MainWindow::seekBy(double seconds)
+{
+    seekTo(m_positionSeconds + seconds);
+}
+
+void MainWindow::updateTransportIcons()
+{
+    for (QPushButton *button : findChildren<QPushButton *>()) {
+        const QVariant iconValue = button->property("standardIcon");
+        if (!iconValue.isValid()) {
+            continue;
+        }
+        int icon = iconValue.toInt();
+        if (button->objectName() == QStringLiteral("pauseButton") && m_isPaused) {
+            const QVariant pausedIcon = button->property("pausedStandardIcon");
+            if (pausedIcon.isValid()) {
+                icon = pausedIcon.toInt();
+            }
+        }
+        button->setIcon(button->style()->standardIcon(static_cast<QStyle::StandardPixmap>(icon), nullptr, button));
+    }
 }
 
 void MainWindow::updatePlayback()
@@ -802,6 +998,7 @@ void MainWindow::updatePlayback()
             m_positionSeconds = m_playbackEndSeconds;
             m_timeline->setPosition(m_positionSeconds);
             updateStatus();
+            updateTransportIcons();
         }
     }
 }
@@ -816,10 +1013,9 @@ AudioRenderOptions MainWindow::renderOptions(bool useSelection) const
     if (useSelection && m_timeline->hasSelection()) {
         const double selectionStart = m_timeline->selectionStartSeconds();
         const double selectionEnd = m_timeline->selectionEndSeconds();
-        if (options.startSeconds < selectionStart || options.startSeconds >= selectionEnd) {
-            options.startSeconds = selectionStart;
+        if (options.startSeconds >= selectionStart && options.startSeconds < selectionEnd) {
+            options.endSeconds = selectionEnd;
         }
-        options.endSeconds = selectionEnd;
     }
     if (m_project.sectionRepeatEnabled) {
         options.repeatStartSeconds = m_project.sectionRepeatStartSeconds;

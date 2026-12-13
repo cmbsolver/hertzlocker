@@ -20,6 +20,7 @@ find_path(LAME_INCLUDE_DIR NAMES lame/lame.h lame.h)
 find_library(LAME_LIBRARY NAMES mp3lame)
 
 add_library(hertzlocker_core
+    src/csvimport.cpp
     src/project.cpp
     src/audio.cpp
 )

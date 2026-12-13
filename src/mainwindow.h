@@ -9,6 +9,7 @@
 class QCheckBox;
 class QComboBox;
 class QLabel;
+class QPushButton;
 class QScrollArea;
 class QSpinBox;
 class QDoubleSpinBox;
@@ -35,10 +36,12 @@ private:
     bool saveToPath(const QString &path);
     bool saveProjectAs();
     void openProject();
+    void importCsv();
     void newProject();
     void exportAudio();
     void addTrack();
     void deleteTrack(int trackIndex);
+    void renameTrack(int trackIndex);
     void addChunk(int trackIndex);
     void editChunk(int trackIndex, int chunkIndex);
     void deleteChunk(int trackIndex, int chunkIndex);
@@ -52,6 +55,9 @@ private:
     void warnForAliasing(int sampleRate);
     void pauseOrResume();
     void stopPlayback();
+    void seekTo(double seconds);
+    void seekBy(double seconds);
+    void updateTransportIcons();
     void updatePlayback();
     AudioRenderOptions renderOptions(bool useSelection) const;
     void configureRepeatRegion();

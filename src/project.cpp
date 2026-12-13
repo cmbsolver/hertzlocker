@@ -30,7 +30,8 @@ QJsonObject chunkToJson(const Chunk &chunk)
     return {{QStringLiteral("frequencyHz"), chunk.frequencyHz},
             {QStringLiteral("beats"), chunk.beats},
             {QStringLiteral("rest"), chunk.rest},
-            {QStringLiteral("repeatUntilEnd"), chunk.repeatUntilEnd}};
+            {QStringLiteral("repeatUntilEnd"), chunk.repeatUntilEnd},
+            {QStringLiteral("label"), chunk.label}};
 }
 
 QJsonObject trackToJson(const Track &track)
@@ -215,6 +216,12 @@ ProjectLoadResult loadProject(const QByteArray &json)
                 }
                 const QJsonObject chunkObject = chunks.at(chunkIndex).toObject();
                 Chunk chunk;
+                if (chunkObject.value(QStringLiteral("label")).isString()) {
+                    chunk.label = chunkObject.value(QStringLiteral("label")).toString();
+                } else if (chunkObject.contains(QStringLiteral("label"))) {
+                    warn(result, QStringLiteral("Invalid label on chunk %1 on track %2 was ignored.")
+                                    .arg(chunkIndex + 1).arg(trackIndex + 1));
+                }
                 chunk.rest = chunkObject.value(QStringLiteral("rest")).toBool(false);
                 if (finiteNumber(chunkObject.value(QStringLiteral("beats")), &number) && number > 0.0) {
                     chunk.beats = number;

@@ -10,6 +10,7 @@ struct Chunk {
     double beats = 1.0;
     bool rest = false;
     bool repeatUntilEnd = false;
+    QString label;
 };
 
 struct Track {
