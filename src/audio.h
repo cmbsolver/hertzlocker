@@ -33,7 +33,8 @@ struct RepeatMapping {
 RepeatMapping makeRepeatMapping(double selectionStartSeconds, double selectionEndSeconds,
                                 double repeatStartSeconds, double repeatEndSeconds,
                                 int repeatTotalPlays);
-QVector<float> renderAudio(const Project &project, const AudioRenderOptions &options);
+QVector<float> renderAudio(const Project &project, const AudioRenderOptions &options,
+                           const std::function<bool(qint64 completedFrames, qint64 totalFrames)> &progress = {});
 bool exportWav(const Project &project, const QString &path, const AudioRenderOptions &options,
                QString *error = nullptr,
                const std::function<bool(qint64 completedFrames, qint64 totalFrames)> &progress = {});

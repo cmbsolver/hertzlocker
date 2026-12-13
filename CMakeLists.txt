@@ -26,10 +26,12 @@ target_include_directories(hertzlocker_core PUBLIC src)
 target_link_libraries(hertzlocker_core PUBLIC Qt6::Core Qt6::Multimedia)
 
 add_library(hertzlocker_ui
+    src/buttonicons.cpp
     src/mainwindow.cpp
     src/theme.cpp
     src/timeline.cpp
     src/spectrumdialog.cpp
+    src/inspectiondialog.cpp
 )
 target_link_libraries(hertzlocker_ui PUBLIC hertzlocker_core Qt6::Widgets)
 

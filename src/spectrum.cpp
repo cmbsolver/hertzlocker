@@ -18,6 +18,8 @@ constexpr qint64 ProgressFrameInterval = 4096;
 constexpr int MaximumWaveChunks = 65536;
 constexpr qsizetype MaximumDataChunks = 4096;
 constexpr double MinimumDbFs = -120.0;
+constexpr qint64 MaximumFloatBufferBytes = 512LL * 1024 * 1024;
+constexpr int MaximumSpectrogramColumns = 2048;
 
 struct DataChunk {
     qint64 offset = 0;
@@ -293,6 +295,242 @@ bool parseWave(QFile &file, WaveFormat *format, QVector<DataChunk> *dataChunks, 
 }
 
 } // namespace
+
+qint64 FloatAudioBuffer::frameCount() const
+{
+    return channels > 0 ? samples.size() / channels : 0;
+}
+
+float SpectrogramData::levelAt(int column, int bin) const
+{
+    if (column < 0 || column >= columns || bin < 0 || bin >= bins
+        || levelsDbFs.size() != columns * bins) {
+        return static_cast<float>(MinimumDbFs);
+    }
+    return levelsDbFs.at(column * bins + bin);
+}
+
+bool loadWavPcm(const QString &path, FloatAudioBuffer *buffer, QString *error,
+                const SpectrumProgress &progress)
+{
+    if (!buffer) {
+        setError(error, QStringLiteral("No audio buffer output was provided."));
+        return false;
+    }
+    if (error) {
+        error->clear();
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        setError(error, file.errorString());
+        return false;
+    }
+
+    WaveFormat format;
+    QVector<DataChunk> dataChunks;
+    qint64 frameCount = 0;
+    if (!parseWave(file, &format, &dataChunks, &frameCount, error)) {
+        return false;
+    }
+    if (frameCount > std::numeric_limits<qint64>::max() / format.channels) {
+        setError(error, QStringLiteral("The WAV audio is too large to load into memory."));
+        return false;
+    }
+    const qint64 sampleCount = frameCount * format.channels;
+    if (sampleCount < 0 || sampleCount > MaximumFloatBufferBytes / static_cast<qint64>(sizeof(float))
+        || sampleCount > std::numeric_limits<qsizetype>::max()) {
+        setError(error, QStringLiteral("The WAV audio is too large to load into memory."));
+        return false;
+    }
+    if (progress && !progress(0, frameCount)) {
+        return false;
+    }
+
+    QVector<float> samples(static_cast<qsizetype>(sampleCount));
+    QByteArray input;
+    const int bytesPerSample = format.bitsPerSample / 8;
+    const qint64 framesPerRead = std::max<qint64>(1, (1024 * 1024) / format.blockAlign);
+    qint64 framesRead = 0;
+    qint64 framesSinceProgress = 0;
+    for (const DataChunk &chunk : dataChunks) {
+        if (!file.seek(chunk.offset)) {
+            setError(error, QStringLiteral("Unable to read audio data from the WAV file."));
+            return false;
+        }
+        const qint64 chunkFrames = chunk.size / format.blockAlign;
+        qint64 chunkFramesRead = 0;
+        while (chunkFramesRead < chunkFrames) {
+            const qint64 count = std::min(framesPerRead, chunkFrames - chunkFramesRead);
+            const qint64 byteCount = count * format.blockAlign;
+            input.resize(static_cast<qsizetype>(byteCount));
+            if (!readExact(file, input.data(), byteCount)) {
+                setError(error, QStringLiteral("The WAV audio data is truncated."));
+                return false;
+            }
+            for (qint64 frame = 0; frame < count; ++frame) {
+                const char *frameData = input.constData() + frame * format.blockAlign;
+                for (int channel = 0; channel < format.channels; ++channel) {
+                    samples[(framesRead + frame) * format.channels + channel]
+                        = static_cast<float>(decodeSample(frameData + channel * bytesPerSample, format));
+                }
+            }
+            framesRead += count;
+            chunkFramesRead += count;
+            framesSinceProgress += count;
+            if (framesSinceProgress >= ProgressFrameInterval) {
+                framesSinceProgress = 0;
+                if (progress && !progress(framesRead, frameCount)) {
+                    return false;
+                }
+            }
+        }
+    }
+    if (progress && !progress(frameCount, frameCount)) {
+        return false;
+    }
+    buffer->sampleRate = static_cast<int>(format.sampleRate);
+    buffer->channels = format.channels;
+    buffer->samples = std::move(samples);
+    return true;
+}
+
+bool computeSpectrogram(const FloatAudioBuffer &buffer, const StftOptions &options,
+                        SpectrogramData *spectrogram, QString *error,
+                        const SpectrumProgress &progress)
+{
+    const auto fail = [error](const QString &message) {
+        setError(error, message);
+        return false;
+    };
+    if (!spectrogram) {
+        return fail(QStringLiteral("No spectrogram output was provided."));
+    }
+    if (error) {
+        error->clear();
+    }
+    if (buffer.sampleRate <= 0 || buffer.channels <= 0 || buffer.channels > 32
+        || buffer.samples.isEmpty() || buffer.samples.size() % buffer.channels != 0
+        || buffer.samples.size() > MaximumFloatBufferBytes / static_cast<qint64>(sizeof(float))) {
+        return fail(QStringLiteral("The audio buffer has an invalid sample layout."));
+    }
+    if (options.fftSize < 256 || options.fftSize > 4096
+        || (options.fftSize & (options.fftSize - 1)) != 0) {
+        return fail(QStringLiteral("The FFT window size must be a power of two from 256 to 4096."));
+    }
+    const bool validOverlap = std::abs(options.overlapPercent - 50.0) < 1e-6
+        || std::abs(options.overlapPercent - 62.5) < 1e-6
+        || std::abs(options.overlapPercent - 75.0) < 1e-6
+        || std::abs(options.overlapPercent - 87.5) < 1e-6;
+    if (!validOverlap) {
+        return fail(QStringLiteral("The STFT overlap must be 50%, 62.5%, 75%, or 87.5%."));
+    }
+    if (options.channel < -1 || options.channel >= buffer.channels) {
+        return fail(QStringLiteral("The selected audio channel does not exist."));
+    }
+
+    const int hopSize = std::max(1, static_cast<int>(std::llround(
+        options.fftSize * (1.0 - options.overlapPercent / 100.0))));
+    const qint64 frameCount = buffer.frameCount();
+    const qint64 windowCount = 1 + (frameCount - 1) / hopSize;
+    const int columns = static_cast<int>(std::min<qint64>(windowCount, MaximumSpectrogramColumns));
+    const int bins = options.fftSize / 2 + 1;
+    const qint64 outputSamples = static_cast<qint64>(columns) * bins;
+    if (outputSamples > std::numeric_limits<qsizetype>::max()) {
+        return fail(QStringLiteral("The spectrogram is too large to render safely."));
+    }
+    if (progress && !progress(0, frameCount)) {
+        return false;
+    }
+
+    QVector<double> window(options.fftSize);
+    double fullWindowSum = 0.0;
+    for (int index = 0; index < options.fftSize; ++index) {
+        const double phase = 2.0 * std::numbers::pi * index / (options.fftSize - 1);
+        switch (options.window) {
+        case StftWindow::Hann:
+            window[index] = 0.5 - 0.5 * std::cos(phase);
+            break;
+        case StftWindow::Hamming:
+            window[index] = 0.54 - 0.46 * std::cos(phase);
+            break;
+        case StftWindow::BlackmanHarris:
+            window[index] = 0.35875 - 0.48829 * std::cos(phase)
+                + 0.14128 * std::cos(2.0 * phase) - 0.01168 * std::cos(3.0 * phase);
+            break;
+        }
+        fullWindowSum += window[index];
+    }
+
+    QVector<double> accumulatedPower(static_cast<qsizetype>(outputSamples), 0.0);
+    QVector<qint64> columnCounts(columns, 0);
+    QVector<std::complex<double>> transformed(options.fftSize);
+    for (int column = 0; column < columns; ++column) {
+        const qint64 windowIndex = columns == windowCount
+            ? column
+            : static_cast<qint64>(column) * (windowCount - 1) / std::max(1, columns - 1);
+        const qint64 startFrame = windowIndex * hopSize;
+        const qint64 availableFrames = std::min<qint64>(options.fftSize, frameCount - startFrame);
+        double activeWindowSum = fullWindowSum;
+        if (availableFrames < options.fftSize) {
+            activeWindowSum = 0.0;
+            for (int index = 0; index < options.fftSize; ++index) {
+                if (index < availableFrames) {
+                    activeWindowSum += availableFrames <= 2 ? 1.0 : window[index];
+                }
+            }
+        }
+        const int firstChannel = options.channel < 0 ? 0 : options.channel;
+        const int channelCount = options.channel < 0 ? buffer.channels : 1;
+        for (int channel = firstChannel; channel < firstChannel + channelCount; ++channel) {
+            for (int index = 0; index < options.fftSize; ++index) {
+                const qint64 frame = startFrame + index;
+                const float sample = frame < frameCount
+                    ? buffer.samples[frame * buffer.channels + channel] : 0.0F;
+                const double weight = availableFrames < options.fftSize && availableFrames <= 2
+                    && index < availableFrames ? 1.0 : window[index];
+                transformed[index] = std::complex<double>(
+                    std::isfinite(sample) ? static_cast<double>(sample) * weight : 0.0, 0.0);
+            }
+            fft(transformed);
+            for (int bin = 0; bin < bins; ++bin) {
+                const double oneSidedScale = bin == 0 || bin == options.fftSize / 2 ? 1.0 : 2.0;
+                const double amplitude = activeWindowSum > 0.0
+                    ? std::abs(transformed[bin]) * oneSidedScale / activeWindowSum : 0.0;
+                const qsizetype index = static_cast<qsizetype>(column) * bins + bin;
+                accumulatedPower[index] += amplitude * amplitude / channelCount;
+            }
+        }
+        ++columnCounts[column];
+        if ((column + 1) % 64 == 0 || column + 1 == columns) {
+            const qint64 completedFrames = std::min(frameCount, startFrame + availableFrames);
+            if (progress && !progress(completedFrames, frameCount)) {
+                return false;
+            }
+        }
+    }
+
+    SpectrogramData result;
+    result.sampleRate = buffer.sampleRate;
+    result.channels = buffer.channels;
+    result.frameCount = frameCount;
+    result.fftSize = options.fftSize;
+    result.hopSize = hopSize;
+    result.channel = options.channel;
+    result.columns = columns;
+    result.bins = bins;
+    result.levelsDbFs.resize(static_cast<qsizetype>(outputSamples));
+    for (int column = 0; column < columns; ++column) {
+        const double count = std::max<qint64>(1, columnCounts.at(column));
+        for (int bin = 0; bin < bins; ++bin) {
+            const double power = accumulatedPower.at(static_cast<qsizetype>(column) * bins + bin) / count;
+            const double dbFs = power > 0.0 ? 10.0 * std::log10(power) : MinimumDbFs;
+            result.levelsDbFs[static_cast<qsizetype>(column) * bins + bin]
+                = static_cast<float>(std::max(MinimumDbFs, dbFs));
+        }
+    }
+    *spectrogram = std::move(result);
+    return true;
+}
 
 bool analyzeWavSpectrum(const QString &path, SpectrumData *spectrum, QString *error,
                         const SpectrumProgress &progress)

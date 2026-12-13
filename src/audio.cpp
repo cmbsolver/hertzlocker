@@ -264,7 +264,8 @@ RepeatMapping makeRepeatMapping(double selectionStartSeconds, double selectionEn
     return mapping;
 }
 
-QVector<float> renderAudio(const Project &project, const AudioRenderOptions &options)
+QVector<float> renderAudio(const Project &project, const AudioRenderOptions &options,
+                           const std::function<bool(qint64, qint64)> &progress)
 {
     if (!validateOptions(project, options, nullptr)) {
         return {};
@@ -274,8 +275,20 @@ QVector<float> renderAudio(const Project &project, const AudioRenderOptions &opt
     if (frames > std::numeric_limits<qsizetype>::max() / options.channels) {
         return {};
     }
+    if (progress && !progress(0, frames)) {
+        return {};
+    }
+    QVector<float> output(static_cast<qsizetype>(frames * options.channels));
     RenderContext renderer(project, options, mapping);
-    return renderBlock(renderer, 0, frames);
+    for (qint64 firstFrame = 0; firstFrame < frames; firstFrame += RenderBlockFrames) {
+        const qint64 count = std::min(RenderBlockFrames, frames - firstFrame);
+        const QVector<float> block = renderBlock(renderer, firstFrame, count);
+        std::copy(block.cbegin(), block.cend(), output.begin() + firstFrame * options.channels);
+        if (progress && !progress(firstFrame + count, frames)) {
+            return {};
+        }
+    }
+    return output;
 }
 
 bool exportWav(const Project &project, const QString &path, const AudioRenderOptions &options, QString *error,

@@ -27,6 +27,11 @@ private slots:
     void spectrumSupportsPcmFloatAndExtensibleWav();
     void spectrumHandlesSilenceShortFilesAndOddChunks();
     void spectrumRejectsInvalidFilesAndHonorsCancellation();
+    void floatWavLoadsInterleavedSamplesAndHonorsCancellation();
+    void stftMeasuresToneAcrossWindowsAndOverlap();
+    void stftSelectsStereoChannelsAndRejectsInvalidChannel();
+    void stftHandlesSilenceShortInputAndBoundsDisplayColumns();
+    void renderAudioReportsProgressAndHonorsCancellation();
 };
 
 namespace {
@@ -467,6 +472,184 @@ void AudioTests::spectrumRejectsInvalidFilesAndHonorsCancellation()
     QVERIFY(error.isEmpty());
     QCOMPARE(result.sampleRate, 12345);
     QCOMPARE(result.peakFrequencyHz, 678.0);
+}
+
+void AudioTests::floatWavLoadsInterleavedSamplesAndHonorsCancellation()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    constexpr int sampleRate = 8192;
+    const QVector<double> source = makeTone(16, sampleRate, 2, 1024.0, 0.5, true);
+    const QString path = writeWave(directory, QStringLiteral("stereo-float.wav"),
+        makeWave(source, sampleRate, 2, 32, 3, true));
+    QVERIFY(!path.isEmpty());
+
+    FloatAudioBuffer buffer;
+    QString error;
+    QVERIFY2(loadWavPcm(path, &buffer, &error), qPrintable(error));
+    QCOMPARE(buffer.sampleRate, sampleRate);
+    QCOMPARE(buffer.channels, 2);
+    QCOMPARE(buffer.frameCount(), 16);
+    QCOMPARE(buffer.samples.size(), 32);
+    for (int frame = 0; frame < 16; ++frame) {
+        QVERIFY(std::abs(buffer.samples.at(frame * 2) - source.at(frame * 2)) < 1e-6F);
+        QVERIFY(std::abs(buffer.samples.at(frame * 2 + 1) - source.at(frame * 2 + 1)) < 1e-6F);
+    }
+
+    FloatAudioBuffer preserved;
+    preserved.sampleRate = 12345;
+    preserved.channels = 1;
+    preserved.samples = {0.25F};
+    QVERIFY(!loadWavPcm(path, &preserved, &error,
+                        [](qint64 completed, qint64) { return completed != 0; }));
+    QCOMPARE(preserved.sampleRate, 12345);
+    QCOMPARE(preserved.samples, QVector<float>{0.25F});
+
+    const QString invalidPath = writeWave(directory, QStringLiteral("invalid.wav"), QByteArrayLiteral("RIFFbad"));
+    QVERIFY(!loadWavPcm(invalidPath, &preserved, &error));
+    QVERIFY(!error.isEmpty());
+}
+
+void AudioTests::stftMeasuresToneAcrossWindowsAndOverlap()
+{
+    constexpr int sampleRate = 8192;
+    const QVector<double> samples = makeTone(sampleRate, sampleRate, 2, 1024.0, 0.5, true);
+    FloatAudioBuffer buffer;
+    buffer.sampleRate = sampleRate;
+    buffer.channels = 2;
+    buffer.samples.reserve(samples.size());
+    for (const double sample : samples) {
+        buffer.samples.append(static_cast<float>(sample));
+    }
+
+    for (const StftWindow window : {StftWindow::Hann, StftWindow::Hamming, StftWindow::BlackmanHarris}) {
+        for (const double overlap : {50.0, 62.5, 75.0, 87.5}) {
+            StftOptions options{512, overlap, window};
+            SpectrogramData data;
+            QString error;
+            QVERIFY2(computeSpectrogram(buffer, options, &data, &error), qPrintable(error));
+            QCOMPARE(data.sampleRate, sampleRate);
+            QCOMPARE(data.channels, 2);
+            QCOMPARE(data.frameCount, sampleRate);
+            QCOMPARE(data.hopSize, static_cast<int>(std::llround(512 * (1.0 - overlap / 100.0))));
+            QCOMPARE(data.bins, 257);
+            QCOMPARE(data.columns, 1 + (sampleRate - 1) / data.hopSize);
+            const int toneBin = 1024 * 512 / sampleRate;
+            QVERIFY(std::abs(data.levelAt(data.columns / 2, toneBin) - 20.0 * std::log10(0.5)) < 0.2);
+            QVERIFY(std::abs(data.levelAt(data.columns / 2, toneBin) - data.levelAt(data.columns / 2, toneBin + 4)) > 10.0F);
+        }
+    }
+
+    SpectrogramData unchanged;
+    unchanged.sampleRate = 12345;
+    StftOptions invalid{300, 75.0, StftWindow::Hann};
+    QString error;
+    QVERIFY(!computeSpectrogram(buffer, invalid, &unchanged, &error));
+    QVERIFY(!error.isEmpty());
+    QCOMPARE(unchanged.sampleRate, 12345);
+    invalid.fftSize = 512;
+    invalid.overlapPercent = 40.0;
+    QVERIFY(!computeSpectrogram(buffer, invalid, &unchanged, &error));
+}
+
+void AudioTests::stftSelectsStereoChannelsAndRejectsInvalidChannel()
+{
+    constexpr int sampleRate = 8192;
+    constexpr int frameCount = sampleRate;
+    FloatAudioBuffer stereo;
+    stereo.sampleRate = sampleRate;
+    stereo.channels = 2;
+    stereo.samples.resize(frameCount * stereo.channels);
+    for (int frame = 0; frame < frameCount; ++frame) {
+        stereo.samples[frame * 2] = static_cast<float>(0.25 * std::sin(
+            2.0 * std::numbers::pi * 512.0 * frame / sampleRate));
+        stereo.samples[frame * 2 + 1] = static_cast<float>(0.75 * std::sin(
+            2.0 * std::numbers::pi * 1024.0 * frame / sampleRate));
+    }
+
+    QString error;
+    SpectrogramData combined;
+    QVERIFY2(computeSpectrogram(stereo, {512, 75.0, StftWindow::Hann}, &combined, &error), qPrintable(error));
+    QCOMPARE(combined.channel, -1);
+
+    SpectrogramData left;
+    QVERIFY2(computeSpectrogram(stereo, {512, 75.0, StftWindow::Hann, 0}, &left, &error), qPrintable(error));
+    QCOMPARE(left.channel, 0);
+    SpectrogramData right;
+    QVERIFY2(computeSpectrogram(stereo, {512, 75.0, StftWindow::Hann, 1}, &right, &error), qPrintable(error));
+    QCOMPARE(right.channel, 1);
+
+    const int column = left.columns / 2;
+    const int leftToneBin = 512 * 512 / sampleRate;
+    const int rightToneBin = 1024 * 512 / sampleRate;
+    QVERIFY(std::abs(left.levelAt(column, leftToneBin) - 20.0 * std::log10(0.25)) < 0.2);
+    QVERIFY(std::abs(right.levelAt(column, rightToneBin) - 20.0 * std::log10(0.75)) < 0.2);
+    QVERIFY(left.levelAt(column, rightToneBin) < -80.0F);
+    QVERIFY(right.levelAt(column, leftToneBin) < -80.0F);
+    QVERIFY(std::abs(combined.levelAt(column, leftToneBin)
+                     - (20.0 * std::log10(0.25) - 10.0 * std::log10(2.0))) < 0.2);
+
+    SpectrogramData unchanged;
+    unchanged.channel = 7;
+    QVERIFY(!computeSpectrogram(stereo, {512, 75.0, StftWindow::Hann, 2}, &unchanged, &error));
+    QVERIFY(!error.isEmpty());
+    QCOMPARE(unchanged.channel, 7);
+    QVERIFY(!computeSpectrogram(stereo, {512, 75.0, StftWindow::Hann, -2}, &unchanged, &error));
+}
+
+void AudioTests::stftHandlesSilenceShortInputAndBoundsDisplayColumns()
+{
+    QString error;
+    FloatAudioBuffer silence{8192, 1, QVector<float>(4096, 0.0F)};
+    SpectrogramData silentData;
+    QVERIFY2(computeSpectrogram(silence, {256, 50.0, StftWindow::Hann}, &silentData, &error), qPrintable(error));
+    QVERIFY(std::all_of(silentData.levelsDbFs.cbegin(), silentData.levelsDbFs.cend(),
+                        [](float level) { return level == -120.0F; }));
+
+    FloatAudioBuffer shortInput{8192, 1, {0.5F}};
+    SpectrogramData shortData;
+    QVERIFY2(computeSpectrogram(shortInput, {256, 87.5, StftWindow::Hann}, &shortData, &error), qPrintable(error));
+    QCOMPARE(shortData.columns, 1);
+    QVERIFY(std::isfinite(shortData.levelAt(0, 0)));
+    QCOMPARE(shortData.levelAt(-1, 0), -120.0F);
+
+    FloatAudioBuffer longBuffer{8192, 1, QVector<float>(100000, 0.1F)};
+    SpectrogramData bounded;
+    QVERIFY2(computeSpectrogram(longBuffer, {256, 87.5, StftWindow::Hann}, &bounded, &error), qPrintable(error));
+    QCOMPARE(bounded.columns, 2048);
+
+    FloatAudioBuffer malformed{8192, 2, {0.1F}};
+    QVERIFY(!computeSpectrogram(malformed, {}, &bounded, &error));
+    QVERIFY(!error.isEmpty());
+}
+
+void AudioTests::renderAudioReportsProgressAndHonorsCancellation()
+{
+    Project project;
+    project.tempoBpm = 60.0;
+    Track track;
+    track.chunks = {{440.0, 2.0, false, false}};
+    project.tracks = {track};
+    const AudioRenderOptions options{0.0, 2.0, 8192, 1};
+    const QVector<float> baseline = renderAudio(project, options);
+    qint64 lastCompleted = 0;
+    int calls = 0;
+    bool validProgress = true;
+    const QVector<float> rendered = renderAudio(project, options,
+        [&lastCompleted, &calls, &validProgress](qint64 completed, qint64 total) {
+            ++calls;
+            validProgress = validProgress && total == 16384 && completed >= lastCompleted;
+            lastCompleted = completed;
+            return true;
+        });
+    QCOMPARE(rendered, baseline);
+    QCOMPARE(lastCompleted, 16384);
+    QVERIFY(calls > 2);
+    QVERIFY(validProgress);
+
+    const QVector<float> canceled = renderAudio(project, options,
+        [](qint64 completed, qint64) { return completed == 0; });
+    QVERIFY(canceled.isEmpty());
 }
 
 QTEST_APPLESS_MAIN(AudioTests)

@@ -1,5 +1,7 @@
 #include "spectrumdialog.h"
 
+#include "buttonicons.h"
+
 #include <QApplication>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -139,8 +141,10 @@ SpectrumDialog::SpectrumDialog(QWidget *parent)
 
     auto *layout = new QVBoxLayout(this);
     auto *toolbar = new QHBoxLayout;
-    auto *openButton = new QPushButton(QStringLiteral("Open WAV…"), this);
+    auto *openButton = new QPushButton(this);
     openButton->setObjectName(QStringLiteral("openSpectrumWavButton"));
+    configureButton(openButton, ButtonIcon::OpenFile, QStringLiteral("Open a WAV file for spectrum analysis"),
+                    QStringLiteral("Open WAV"));
     toolbar->addWidget(openButton);
     m_info = new QLabel(QStringLiteral("Open an uncompressed WAV file to analyze its frequency content."), this);
     m_info->setObjectName(QStringLiteral("spectrumInfoLabel"));
@@ -163,6 +167,7 @@ bool SpectrumDialog::analyzeFile(const QString &path)
     QProgressDialog progressDialog(QStringLiteral("Reading and analyzing WAV audio…"),
                                    QStringLiteral("Cancel"), 0, 100, this);
     progressDialog.setWindowTitle(QStringLiteral("Spectrum analysis"));
+    configureProgressDialogCancelButton(&progressDialog);
     progressDialog.setWindowModality(Qt::ApplicationModal);
     progressDialog.setMinimumDuration(0);
     progressDialog.setAutoClose(false);

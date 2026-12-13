@@ -17,6 +17,7 @@ class QDoubleSpinBox;
 class QTimer;
 class TimelineWidget;
 class SpectrumDialog;
+class AudioInspectionDialog;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -39,6 +40,7 @@ private:
     bool saveProjectAs();
     void openProject();
     void openSpectrumAnalyzer();
+    void openAudioInspection();
     void importCsv();
     void newProject();
     void exportAudio();
@@ -81,6 +83,7 @@ private:
 
     TimelineWidget *m_timeline = nullptr;
     QPointer<SpectrumDialog> m_spectrumDialog;
+    QPointer<AudioInspectionDialog> m_audioInspectionDialog;
     QScrollArea *m_scrollArea = nullptr;
     QDoubleSpinBox *m_tempo = nullptr;
     QSpinBox *m_numerator = nullptr;
@@ -89,4 +92,5 @@ private:
     QCheckBox *m_loopCheck = nullptr;
     QLabel *m_counter = nullptr;
     QTimer *m_playbackTimer = nullptr;
+    QTimer *m_inspectionRefreshTimer = nullptr;
 };

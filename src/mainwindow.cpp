@@ -1,6 +1,8 @@
 #include "mainwindow.h"
 
 #include "csvimport.h"
+#include "buttonicons.h"
+#include "inspectiondialog.h"
 #include "spectrumdialog.h"
 #include "timeline.h"
 
@@ -46,9 +48,11 @@ namespace {
 class ChunkToolButton final : public QPushButton {
 public:
     explicit ChunkToolButton(QWidget *parent = nullptr)
-        : QPushButton(QStringLiteral("New chunk"), parent)
+        : QPushButton(parent)
     {
-        setToolTip(QStringLiteral("Click to add to the selected track, or drag to a track."));
+        configureButton(this, ButtonIcon::NewChunk,
+                        QStringLiteral("Add a new chunk to the selected track, or drag it to a track."),
+                        QStringLiteral("New chunk"));
     }
 
 protected:
@@ -134,6 +138,7 @@ public:
         layout->addLayout(form);
         layout->addWidget(m_repeat);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+        configureDialogButtons(buttons, QStringLiteral("Apply the chunk settings"));
         connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         layout->addWidget(buttons);
@@ -192,6 +197,7 @@ public:
         form->addRow(QStringLiteral("Sample rate"), m_sampleRate);
         layout->addLayout(form);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+        configureDialogButtons(buttons, QStringLiteral("Use these export settings"));
         connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         layout->addWidget(buttons);
@@ -233,6 +239,15 @@ MainWindow::MainWindow(ThemeController &themeController, QWidget *parent)
     m_playbackTimer = new QTimer(this);
     m_playbackTimer->setInterval(50);
     connect(m_playbackTimer, &QTimer::timeout, this, &MainWindow::updatePlayback);
+    m_inspectionRefreshTimer = new QTimer(this);
+    m_inspectionRefreshTimer->setSingleShot(true);
+    m_inspectionRefreshTimer->setInterval(150);
+    connect(m_inspectionRefreshTimer, &QTimer::timeout, this, [this] {
+        if (m_audioInspectionDialog && m_audioInspectionDialog->isVisible()
+            && m_audioInspectionDialog->hasProjectSource()) {
+            m_audioInspectionDialog->setProjectAudio(m_project, m_project.sampleRate, m_selectedTrack);
+        }
+    });
     refreshUi();
 }
 
@@ -275,6 +290,9 @@ void MainWindow::createMenus()
     QAction *spectrumAction = view->addAction(QStringLiteral("Spectrum analyzer…"), this,
                                               &MainWindow::openSpectrumAnalyzer);
     spectrumAction->setObjectName(QStringLiteral("spectrumAnalyzerAction"));
+    QAction *inspectionAction = view->addAction(QStringLiteral("Audio inspection…"), this,
+                                                 &MainWindow::openAudioInspection);
+    inspectionAction->setObjectName(QStringLiteral("audioInspectionAction"));
     QMenu *appearance = view->addMenu(QStringLiteral("Appearance"));
     appearance->setObjectName(QStringLiteral("appearanceMenu"));
     auto *appearanceGroup = new QActionGroup(appearance);
@@ -312,6 +330,33 @@ void MainWindow::openSpectrumAnalyzer()
     m_spectrumDialog->activateWindow();
 }
 
+void MainWindow::openAudioInspection()
+{
+    if (!m_audioInspectionDialog) {
+        m_audioInspectionDialog = new AudioInspectionDialog(this);
+        m_audioInspectionDialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(m_audioInspectionDialog, &AudioInspectionDialog::seekRequested,
+                this, &MainWindow::seekTo);
+        connect(m_audioInspectionDialog, &AudioInspectionDialog::selectionRequested, this,
+                [this](double start, double end) {
+                    m_timeline->setSelection(start, end);
+                    if (start >= 0.0 && end > start) {
+                        seekTo(start);
+                    }
+                });
+    }
+    m_audioInspectionDialog->setProjectAudio(m_project, m_project.sampleRate, m_selectedTrack);
+    m_inspectionRefreshTimer->stop();
+    m_audioInspectionDialog->setPlaybackPosition(m_positionSeconds);
+    if (m_timeline->hasSelection()) {
+        m_audioInspectionDialog->setSelection(m_timeline->selectionStartSeconds(),
+                                              m_timeline->selectionEndSeconds());
+    }
+    m_audioInspectionDialog->show();
+    m_audioInspectionDialog->raise();
+    m_audioInspectionDialog->activateWindow();
+}
+
 void MainWindow::createUi()
 {
     auto *central = new QWidget(this);
@@ -342,8 +387,10 @@ void MainWindow::createUi()
     settings->addWidget(new QLabel(QStringLiteral("Sample rate"), central));
     settings->addWidget(m_sampleRate);
     settings->addStretch();
-    auto *addTrackButton = new QPushButton(QStringLiteral("Add track"), central);
+    auto *addTrackButton = new QPushButton(central);
     addTrackButton->setObjectName(QStringLiteral("addTrackButton"));
+    configureButton(addTrackButton, ButtonIcon::AddTrack, QStringLiteral("Add a new track to the project"),
+                    QStringLiteral("Add track"));
     auto *newChunkButton = new ChunkToolButton(central);
     newChunkButton->setObjectName(QStringLiteral("newChunkButton"));
     settings->addWidget(addTrackButton);
@@ -456,6 +503,9 @@ void MainWindow::connectTimeline()
     });
     connect(m_timeline, &TimelineWidget::sectionSelected, this, [this](double start, double end) {
         m_timeline->setSelection(start, end);
+        if (m_audioInspectionDialog && m_audioInspectionDialog->hasProjectSource()) {
+            m_audioInspectionDialog->setSelection(start, end);
+        }
         setMarkerPosition(start);
     });
     connect(m_timeline, &TimelineWidget::trackSelected, this, [this](int trackIndex) {
@@ -497,6 +547,16 @@ void MainWindow::refreshUi()
     m_timeline->setPosition(m_positionSeconds);
     if (m_timeline->hasSelection()) {
         m_timeline->setSelection(m_timeline->selectionStartSeconds(), m_timeline->selectionEndSeconds());
+    }
+    if (m_audioInspectionDialog && m_audioInspectionDialog->isVisible()) {
+        if (m_audioInspectionDialog->hasProjectSource()) {
+            m_inspectionRefreshTimer->start();
+            m_audioInspectionDialog->setPlaybackPosition(m_positionSeconds);
+            if (m_timeline->hasSelection()) {
+                m_audioInspectionDialog->setSelection(m_timeline->selectionStartSeconds(),
+                                                      m_timeline->selectionEndSeconds());
+            }
+        }
     }
     updateStatus();
     setWindowTitle(QStringLiteral("%1%2 — Hertzlocker")
@@ -666,6 +726,7 @@ void MainWindow::exportAudio()
     QProgressDialog progressDialog(QStringLiteral("Rendering WAV audio…"), QStringLiteral("Cancel"), 0, 0, this);
     progressDialog.setObjectName(QStringLiteral("exportProgressDialog"));
     progressDialog.setWindowTitle(QStringLiteral("Export audio"));
+    configureProgressDialogCancelButton(&progressDialog);
     progressDialog.setWindowModality(Qt::WindowModal);
     progressDialog.setMinimumDuration(0);
     progressDialog.setAutoClose(false);
@@ -978,6 +1039,9 @@ void MainWindow::setMarkerPosition(double seconds)
 {
     m_positionSeconds = std::clamp(seconds, 0.0, pieceDurationSeconds(m_project));
     m_timeline->setPosition(m_positionSeconds);
+    if (m_audioInspectionDialog && m_audioInspectionDialog->hasProjectSource()) {
+        m_audioInspectionDialog->setPlaybackPosition(m_positionSeconds);
+    }
     m_scrollArea->horizontalScrollBar()->setValue(
         m_timeline->positionPixel() - m_scrollArea->viewport()->width() / 2);
     updateStatus();
@@ -1074,6 +1138,7 @@ void MainWindow::configureRepeatRegion()
     form->addRow(QStringLiteral("Total plays"), count);
     layout->addLayout(form);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    configureDialogButtons(buttons, QStringLiteral("Apply the repeat-region settings"));
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttons);

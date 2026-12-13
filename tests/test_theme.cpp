@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "inspectiondialog.h"
 #include "spectrumdialog.h"
 #include "theme.h"
 #include "timeline.h"
@@ -23,6 +24,7 @@
 #include <QPalette>
 #include <QPushButton>
 #include <QProgressDialog>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -30,7 +32,9 @@
 #include <QStyle>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QTabWidget>
 #include <QtTest>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -96,12 +100,19 @@ private slots:
     void timelineColorsAdaptToPalette();
     void timelineVolumeReadoutsUpdate();
     void timelineChunkDragShowsInsertionFeedback();
+    void actionButtonsHaveIconsTooltipsAndAccessibleNames();
     void mainWindowCanEditTrackAndChunkLabels();
     void mainWindowCanChooseChunkTrackAndAddFromTrackMenu();
     void mainWindowCanImportCsv();
     void transportButtonsNavigateMarkerAndRefreshIcons();
     void mainWindowExportsWavWithProgressAndCancellation();
     void mainWindowOpensSpectrumAnalyzer();
+    void audioInspectionDisplaysViewsAndSynchronizesTransport();
+    void audioInspectionSelectsChannelsAndExportsPdfReport();
+    void audioInspectionStacksChannelsVertically();
+    void audioInspectionCancelsPendingPhaseWhenReturningToChannels();
+    void audioInspectionHandlesEmptyAndLowRateBuffers();
+    void mainWindowOpensAudioInspection();
 };
 
 void ThemeTests::preferenceLoadsAndPaletteSwitches()
@@ -411,11 +422,19 @@ void ThemeTests::mainWindowCanEditTrackAndChunkLabels()
         auto *label = dialog ? dialog->findChild<QLineEdit *>(QStringLiteral("chunkLabelEdit")) : nullptr;
         auto *duration = dialog ? dialog->findChild<QDoubleSpinBox *>(QStringLiteral("chunkDurationEdit")) : nullptr;
         auto *buttons = dialog ? dialog->findChild<QDialogButtonBox *>() : nullptr;
-        if (!dialog || !label || !duration || !buttons || !buttons->button(QDialogButtonBox::Ok)) {
+        auto *accept = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
+        auto *cancel = buttons ? buttons->button(QDialogButtonBox::Cancel) : nullptr;
+        if (!dialog || !label || !duration || !accept || !cancel) {
             dialogError = QStringLiteral("New-chunk dialog controls were not available.");
             if (dialog) {
                 dialog->reject();
             }
+            return;
+        }
+        if (accept->icon().isNull() || accept->toolTip().isEmpty() || accept->accessibleName().isEmpty()
+            || cancel->icon().isNull() || cancel->toolTip().isEmpty() || cancel->accessibleName().isEmpty()) {
+            dialogError = QStringLiteral("New-chunk dialog buttons are missing icons or descriptions.");
+            dialog->reject();
             return;
         }
         label->setText(QStringLiteral("Intro"));
@@ -456,11 +475,20 @@ void ThemeTests::mainWindowCanEditTrackAndChunkLabels()
             auto *dialog = qobject_cast<QDialog *>(modal);
             auto *label = dialog ? dialog->findChild<QLineEdit *>(QStringLiteral("chunkLabelEdit")) : nullptr;
             auto *buttons = dialog ? dialog->findChild<QDialogButtonBox *>() : nullptr;
-            if (!dialog || !label || !buttons) {
+            auto *acceptButton = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
+            auto *cancelButton = buttons ? buttons->button(QDialogButtonBox::Cancel) : nullptr;
+            if (!dialog || !label || !acceptButton || !cancelButton) {
                 dialogError = QStringLiteral("Chunk edit dialog controls were not available.");
                 if (dialog) {
                     dialog->reject();
                 }
+                return;
+            }
+            if (acceptButton->icon().isNull() || acceptButton->toolTip().isEmpty()
+                || acceptButton->accessibleName().isEmpty() || cancelButton->icon().isNull()
+                || cancelButton->toolTip().isEmpty() || cancelButton->accessibleName().isEmpty()) {
+                dialogError = QStringLiteral("Chunk edit buttons are missing icons or descriptions.");
+                dialog->reject();
                 return;
             }
             label->setText(labelText);
@@ -883,6 +911,73 @@ void ThemeTests::transportButtonsNavigateMarkerAndRefreshIcons()
     controller.setAppearance(ThemeController::Appearance::System);
 }
 
+void ThemeTests::actionButtonsHaveIconsTooltipsAndAccessibleNames()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QSettings settings(directory.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+
+    auto &application = *qobject_cast<QApplication *>(QCoreApplication::instance());
+    ThemeController controller(application, settings);
+    MainWindow window(controller);
+    window.show();
+    QCoreApplication::processEvents();
+
+    auto *addTrack = window.findChild<QPushButton *>(QStringLiteral("addTrackButton"));
+    auto *newChunk = window.findChild<QPushButton *>(QStringLiteral("newChunkButton"));
+    QVERIFY(addTrack);
+    QVERIFY(newChunk);
+    for (QPushButton *button : {addTrack, newChunk}) {
+        QVERIFY(!button->icon().isNull());
+        QVERIFY(!button->toolTip().isEmpty());
+        QVERIFY(!button->accessibleName().isEmpty());
+        QVERIFY(button->text().isEmpty());
+    }
+    QVERIFY(addTrack->icon().pixmap(QSize(24, 24)).toImage()
+            != newChunk->icon().pixmap(QSize(24, 24)).toImage());
+
+    const QImage lightIcon = addTrack->icon().pixmap(QSize(24, 24)).toImage();
+    controller.setAppearance(ThemeController::Appearance::Dark);
+    QCoreApplication::processEvents();
+    QVERIFY(!addTrack->icon().isNull());
+    QVERIFY(addTrack->icon().pixmap(QSize(24, 24)).toImage() != lightIcon);
+
+    AudioInspectionDialog inspection;
+    const QStringList inspectionButtons = {
+        QStringLiteral("openInspectionWavButton"), QStringLiteral("exportInspectionPngButton"),
+        QStringLiteral("exportInspectionPdfButton")
+    };
+    for (const QString &name : inspectionButtons) {
+        auto *button = inspection.findChild<QPushButton *>(name);
+        QVERIFY2(button, qPrintable(name));
+        QVERIFY2(!button->icon().isNull(), qPrintable(name));
+        QVERIFY2(!button->toolTip().isEmpty(), qPrintable(name));
+        QVERIFY2(!button->accessibleName().isEmpty(), qPrintable(name));
+        QVERIFY2(button->text().isEmpty(), qPrintable(name));
+    }
+    auto *pngButton = inspection.findChild<QPushButton *>(QStringLiteral("exportInspectionPngButton"));
+    auto *pdfButton = inspection.findChild<QPushButton *>(QStringLiteral("exportInspectionPdfButton"));
+    QVERIFY(pngButton && pdfButton);
+    QVERIFY(pngButton->icon().pixmap(QSize(24, 24)).toImage()
+            != pdfButton->icon().pixmap(QSize(24, 24)).toImage());
+
+    SpectrumDialog spectrum;
+    auto *openSpectrum = spectrum.findChild<QPushButton *>(QStringLiteral("openSpectrumWavButton"));
+    QVERIFY(openSpectrum);
+    QVERIFY(!openSpectrum->icon().isNull());
+    QVERIFY(!openSpectrum->toolTip().isEmpty());
+    QVERIFY(!openSpectrum->accessibleName().isEmpty());
+
+    const QImage inspectionIcon = pngButton->icon().pixmap(QSize(24, 24)).toImage();
+    const QImage spectrumIcon = openSpectrum->icon().pixmap(QSize(24, 24)).toImage();
+    controller.setAppearance(ThemeController::Appearance::Light);
+    QCoreApplication::processEvents();
+    QVERIFY(pngButton->icon().pixmap(QSize(24, 24)).toImage() != inspectionIcon);
+    QVERIFY(openSpectrum->icon().pixmap(QSize(24, 24)).toImage() != spectrumIcon);
+
+    controller.setAppearance(ThemeController::Appearance::System);
+}
+
 void ThemeTests::mainWindowExportsWavWithProgressAndCancellation()
 {
     QTemporaryDir directory;
@@ -938,6 +1033,7 @@ void ThemeTests::mainWindowExportsWavWithProgressAndCancellation()
     progressPoll.setInterval(1);
     bool sawProgress = false;
     bool sawProgressUpdate = false;
+    bool sawConfiguredProgressCancel = false;
     bool cancelWhenUpdated = false;
     connect(&progressPoll, &QTimer::timeout, &window, [&] {
         auto *dialog = qobject_cast<QProgressDialog *>(QApplication::activeModalWidget());
@@ -954,6 +1050,9 @@ void ThemeTests::mainWindowExportsWavWithProgressAndCancellation()
             return;
         }
         sawProgress = true;
+        auto *cancelButton = dialog->findChild<QPushButton *>(QStringLiteral("progressCancelButton"));
+        sawConfiguredProgressCancel = cancelButton && !cancelButton->icon().isNull()
+            && !cancelButton->toolTip().isEmpty() && !cancelButton->accessibleName().isEmpty();
         if (dialog->value() > 0) {
             sawProgressUpdate = true;
             if (cancelWhenUpdated) {
@@ -966,6 +1065,7 @@ void ThemeTests::mainWindowExportsWavWithProgressAndCancellation()
         dialogError.clear();
         sawProgress = false;
         sawProgressUpdate = false;
+        sawConfiguredProgressCancel = false;
         cancelWhenUpdated = cancel;
         QTimer::singleShot(0, &window, [&] {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -973,6 +1073,8 @@ void ThemeTests::mainWindowExportsWavWithProgressAndCancellation()
             auto *channels = dialog ? dialog->findChild<QComboBox *>(QStringLiteral("exportChannelsCombo")) : nullptr;
             auto *sampleRate = dialog ? dialog->findChild<QComboBox *>(QStringLiteral("exportSampleRateCombo")) : nullptr;
             auto *buttons = dialog ? dialog->findChild<QDialogButtonBox *>() : nullptr;
+            auto *accept = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
+            auto *cancel = buttons ? buttons->button(QDialogButtonBox::Cancel) : nullptr;
             bool mentionsMp3 = false;
             if (dialog) {
                 for (QLabel *label : dialog->findChildren<QLabel *>()) {
@@ -980,11 +1082,17 @@ void ThemeTests::mainWindowExportsWavWithProgressAndCancellation()
                 }
             }
             if (!dialog || dialog->objectName() != QStringLiteral("exportSettingsDialog")
-                || combos.size() != 2 || !channels || !sampleRate || !buttons || mentionsMp3) {
+                || combos.size() != 2 || !channels || !sampleRate || !accept || !cancel || mentionsMp3) {
                 dialogError = QStringLiteral("Export settings were not WAV-only.");
                 if (dialog) {
                     dialog->reject();
                 }
+                return;
+            }
+            if (accept->icon().isNull() || accept->toolTip().isEmpty() || accept->accessibleName().isEmpty()
+                || cancel->icon().isNull() || cancel->toolTip().isEmpty() || cancel->accessibleName().isEmpty()) {
+                dialogError = QStringLiteral("Export settings buttons are missing icons or descriptions.");
+                dialog->reject();
                 return;
             }
             sampleRate->setCurrentIndex(0);
@@ -1002,7 +1110,7 @@ void ThemeTests::mainWindowExportsWavWithProgressAndCancellation()
         });
         exportAction->trigger();
         progressPoll.stop();
-        return dialogError.isEmpty() && sawProgress && sawProgressUpdate;
+        return dialogError.isEmpty() && sawProgress && sawProgressUpdate && sawConfiguredProgressCancel;
     };
 
     const QString canceledPath = directory.filePath(QStringLiteral("cancelled.wav"));
@@ -1079,11 +1187,15 @@ void ThemeTests::mainWindowOpensSpectrumAnalyzer()
     QVERIFY(foundSpectrumPixel);
 
     bool sawProgressDialog = false;
-    QTimer::singleShot(0, &window, [&sawProgressDialog] {
+    bool sawConfiguredProgressCancel = false;
+    QTimer::singleShot(0, &window, [&sawProgressDialog, &sawConfiguredProgressCancel] {
         for (QWidget *widget : QApplication::topLevelWidgets()) {
             auto *progress = qobject_cast<QProgressDialog *>(widget);
             if (progress && progress->isVisible()) {
                 sawProgressDialog = true;
+                auto *cancelButton = progress->findChild<QPushButton *>(QStringLiteral("progressCancelButton"));
+                sawConfiguredProgressCancel = cancelButton && !cancelButton->icon().isNull()
+                    && !cancelButton->toolTip().isEmpty() && !cancelButton->accessibleName().isEmpty();
                 progress->cancel();
                 return;
             }
@@ -1091,6 +1203,7 @@ void ThemeTests::mainWindowOpensSpectrumAnalyzer()
     });
     QVERIFY(!spectrumDialog->analyzeFile(wavPath));
     QVERIFY(sawProgressDialog);
+    QVERIFY(sawConfiguredProgressCancel);
     QCOMPARE(spectrumDialog->loadedFilePath(), wavPath);
     QVERIFY(spectrumDialog->findChild<QLabel *>(QStringLiteral("spectrumStatusLabel"))->text()
                 .contains(QStringLiteral("cancelled")));
@@ -1098,6 +1211,319 @@ void ThemeTests::mainWindowOpensSpectrumAnalyzer()
     QVERIFY(!spectrumDialog->analyzeFile(directory.filePath(QStringLiteral("missing.wav"))));
     QCOMPARE(spectrumDialog->loadedFilePath(), wavPath);
     QVERIFY(!spectrumDialog->findChild<QLabel *>(QStringLiteral("spectrumStatusLabel"))->text().isEmpty());
+}
+
+void ThemeTests::audioInspectionDisplaysViewsAndSynchronizesTransport()
+{
+    AudioInspectionDialog dialog;
+    Project project;
+    project.tempoBpm = 60.0;
+    project.sampleRate = 8192;
+    Track track;
+    track.name = QStringLiteral("Tone");
+    track.chunks = {{440.0, 1.0, false, false}};
+    project.tracks = {track};
+    dialog.setProjectAudio(project, project.sampleRate, 0);
+    dialog.show();
+
+    QSignalSpy seekSpy(&dialog, &AudioInspectionDialog::seekRequested);
+    QSignalSpy selectionSpy(&dialog, &AudioInspectionDialog::selectionRequested);
+    auto *views = dialog.findChild<QTabWidget *>(QStringLiteral("inspectionViews"));
+    auto *source = dialog.findChild<QComboBox *>(QStringLiteral("inspectionSourceCombo"));
+    auto *overlap = dialog.findChild<QComboBox *>(QStringLiteral("inspectionOverlapCombo"));
+    auto *phaseSource = dialog.findChild<QComboBox *>(QStringLiteral("inspectionPhaseSourceA"));
+    auto *floorSlider = dialog.findChild<QSlider *>(QStringLiteral("inspectionFloorDb"));
+    auto *status = dialog.findChild<QLabel *>(QStringLiteral("inspectionStatusLabel"));
+    QVERIFY(views);
+    QVERIFY(source);
+    QVERIFY(overlap);
+    QVERIFY(phaseSource);
+    QVERIFY(floorSlider);
+    QVERIFY(status);
+    QCOMPARE(views->count(), 3);
+    QCOMPARE(source->currentData().toInt(), 0);
+    QCOMPARE(overlap->count(), 4);
+    QCOMPARE(phaseSource->count(), 3);
+    QCOMPARE(floorSlider->minimum(), -160);
+    QCOMPARE(floorSlider->maximum(), -1);
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("STFT ready")), 5000);
+
+    auto *waveform = dialog.findChild<QWidget *>(QStringLiteral("waveformPlot"));
+    QVERIFY(waveform);
+    QTest::mouseClick(waveform, Qt::LeftButton, Qt::NoModifier,
+                      QPoint((waveform->width() + 52) / 2, waveform->height() / 2));
+    QCOMPARE(seekSpy.count(), 1);
+    const double seekSeconds = seekSpy.takeFirst().at(0).toDouble();
+    QVERIFY(std::abs(seekSeconds - 0.5) < 0.02);
+
+    selectionSpy.clear();
+    QTest::mousePress(waveform, Qt::LeftButton, Qt::NoModifier, QPoint(130, waveform->height() / 2));
+    QTest::mouseRelease(waveform, Qt::LeftButton, Qt::NoModifier, QPoint(330, waveform->height() / 2));
+    QCOMPARE(selectionSpy.count(), 1);
+    const QList<QVariant> selection = selectionSpy.takeFirst();
+    QVERIFY(selection.at(1).toDouble() > selection.at(0).toDouble());
+
+    views->setCurrentIndex(2);
+    QVERIFY(phaseSource->isVisible());
+    auto *persistence = dialog.findChild<QDoubleSpinBox *>(QStringLiteral("inspectionPersistence"));
+    QVERIFY(persistence);
+    persistence->setValue(0.1);
+    QCOMPARE(persistence->value(), 0.1);
+
+    FloatAudioBuffer wavBuffer{8192, 1, QVector<float>(8192, 0.2F)};
+    dialog.setAudioBuffer(wavBuffer, QStringLiteral("standalone.wav"));
+    QVERIFY(!dialog.hasProjectSource());
+    seekSpy.clear();
+    dialog.setPlaybackPosition(0.75);
+    views->setCurrentIndex(0);
+    QTest::mouseClick(waveform, Qt::LeftButton, Qt::NoModifier,
+                      QPoint((waveform->width() + 52) / 2, waveform->height() / 2));
+    QCOMPARE(seekSpy.count(), 0);
+}
+
+void ThemeTests::audioInspectionSelectsChannelsAndExportsPdfReport()
+{
+    AudioInspectionDialog dialog;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    FloatAudioBuffer stereo{8192, 2, QVector<float>(8192 * 2, 0.0F)};
+    for (int frame = 0; frame < stereo.frameCount(); ++frame) {
+        stereo.samples[frame * 2] = 0.25F;
+        stereo.samples[frame * 2 + 1] = -0.75F;
+    }
+    dialog.setAudioBuffer(stereo, QStringLiteral("stereo.wav"));
+    auto *channel = dialog.findChild<QComboBox *>(QStringLiteral("inspectionChannelCombo"));
+    auto *phaseSource = dialog.findChild<QComboBox *>(QStringLiteral("inspectionPhaseSourceA"));
+    auto *status = dialog.findChild<QLabel *>(QStringLiteral("inspectionStatusLabel"));
+    auto *readout = dialog.findChild<QLabel *>(QStringLiteral("inspectionReadoutLabel"));
+    auto *waveformLeft = dialog.findChild<QWidget *>(QStringLiteral("waveformPlot"));
+    auto *waveformRight = dialog.findChild<QWidget *>(QStringLiteral("waveformRightPlot"));
+    auto *spectrogramRight = dialog.findChild<QWidget *>(QStringLiteral("spectrogramRightPlot"));
+    QVERIFY(channel);
+    QVERIFY(phaseSource);
+    QVERIFY(status);
+    QVERIFY(readout);
+    QVERIFY(waveformLeft);
+    QVERIFY(waveformRight);
+    QVERIFY(spectrogramRight);
+    QCOMPARE(channel->count(), 3);
+    QCOMPARE(channel->itemText(0), QStringLiteral("Left channel"));
+    QCOMPARE(channel->itemText(1), QStringLiteral("Right channel"));
+    QCOMPARE(channel->itemText(2), QStringLiteral("Both channels"));
+    dialog.show();
+    QCoreApplication::processEvents();
+
+    QString error;
+    QVERIFY(!dialog.exportPdfReport(directory.filePath(QStringLiteral("pending.pdf")), false, &error));
+    QVERIFY(error.contains(QStringLiteral("Wait")));
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("STFT ready")), 5000);
+
+    channel->setCurrentIndex(2);
+    QCOMPARE(channel->currentData().toInt(), -2);
+    QVERIFY(!waveformRight->isHidden());
+    QVERIFY(!spectrogramRight->isHidden());
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("STFT ready")), 5000);
+    QTest::mouseMove(waveformLeft, QPoint(waveformLeft->width() / 2, waveformLeft->height() / 2));
+    QVERIFY(readout->text().contains(QStringLiteral("Left channel")));
+    QVERIFY(readout->text().contains(QStringLiteral("amplitude 0.250000")));
+    QTest::mouseMove(waveformRight, QPoint(waveformRight->width() / 2, waveformRight->height() / 2));
+    QVERIFY(readout->text().contains(QStringLiteral("Right channel")));
+    QVERIFY(readout->text().contains(QStringLiteral("amplitude -0.750000")));
+    const QString pdfPath = directory.filePath(QStringLiteral("inspection.pdf"));
+    QVERIFY2(dialog.exportPdfReport(pdfPath, false, &error), qPrintable(error));
+    QFile pdf(pdfPath);
+    QVERIFY(pdf.open(QIODevice::ReadOnly));
+    const QByteArray pdfData = pdf.readAll();
+    QVERIFY(pdfData.startsWith("%PDF-"));
+    QRegularExpression pagePattern(QStringLiteral("/Type\\s*/Page\\b"));
+    auto pageMatches = pagePattern.globalMatch(QString::fromLatin1(pdfData));
+    int pageCount = 0;
+    while (pageMatches.hasNext()) {
+        pageMatches.next();
+        ++pageCount;
+    }
+    QCOMPARE(pageCount, 124);
+
+    QVERIFY(!dialog.exportPdfReport(directory.path(), false, &error));
+    QVERIFY(!error.isEmpty());
+
+    const QByteArray sentinel("keep existing report");
+    QFile existingReport(pdfPath);
+    QVERIFY(existingReport.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(existingReport.write(sentinel), static_cast<qint64>(sentinel.size()));
+    existingReport.close();
+    bool sawCancelledProgress = false;
+    QTimer::singleShot(0, &dialog, [&dialog, &sawCancelledProgress] {
+        auto *progress = dialog.findChild<QProgressDialog *>(QStringLiteral("inspectionPdfProgressDialog"));
+        if (progress) {
+            sawCancelledProgress = true;
+            progress->cancel();
+        }
+    });
+    QVERIFY(!dialog.exportPdfReport(pdfPath, false, &error));
+    QVERIFY(sawCancelledProgress);
+    QVERIFY(error.contains(QStringLiteral("cancel"), Qt::CaseInsensitive));
+    QVERIFY(existingReport.open(QIODevice::ReadOnly));
+    QCOMPARE(existingReport.readAll(), sentinel);
+    existingReport.close();
+
+    FloatAudioBuffer multichannel{8192, 3, QVector<float>(8192 * 3, 0.0F)};
+    dialog.setAudioBuffer(multichannel, QStringLiteral("multichannel.wav"));
+    QCOMPARE(channel->count(), 4);
+    QCOMPARE(channel->itemText(2), QStringLiteral("Channel 3"));
+    QCOMPARE(channel->itemText(3), QStringLiteral("Both channels"));
+    QCOMPARE(phaseSource->count(), 3);
+    QCOMPARE(phaseSource->itemText(2), QStringLiteral("Channel 3"));
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("STFT ready")), 5000);
+
+    FloatAudioBuffer mono{8192, 1, QVector<float>(8192, 0.0F)};
+    dialog.setAudioBuffer(mono, QStringLiteral("mono.wav"));
+    QCOMPARE(channel->count(), 1);
+    QCOMPARE(channel->itemText(0), QStringLiteral("Mono channel"));
+    QCOMPARE(phaseSource->count(), 1);
+    QCOMPARE(phaseSource->itemText(0), QStringLiteral("Mono channel"));
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("STFT ready")), 5000);
+    const QString monoPdfPath = directory.filePath(QStringLiteral("mono.pdf"));
+    QVERIFY2(dialog.exportPdfReport(monoPdfPath, false, &error), qPrintable(error));
+    QFile monoPdf(monoPdfPath);
+    QVERIFY(monoPdf.open(QIODevice::ReadOnly));
+    const QByteArray monoPdfData = monoPdf.readAll();
+    auto monoPageMatches = pagePattern.globalMatch(QString::fromLatin1(monoPdfData));
+    int monoPageCount = 0;
+    while (monoPageMatches.hasNext()) {
+        monoPageMatches.next();
+        ++monoPageCount;
+    }
+    QCOMPARE(monoPageCount, 64);
+}
+
+void ThemeTests::audioInspectionStacksChannelsVertically()
+{
+    AudioInspectionDialog dialog;
+    FloatAudioBuffer stereo{8192, 2, QVector<float>(8192 * 2, 0.0F)};
+    dialog.setAudioBuffer(stereo, QStringLiteral("stereo.wav"));
+
+    auto *channel = dialog.findChild<QComboBox *>(QStringLiteral("inspectionChannelCombo"));
+    auto *views = dialog.findChild<QTabWidget *>(QStringLiteral("inspectionViews"));
+    auto *waveformLeft = dialog.findChild<QWidget *>(QStringLiteral("waveformPlot"));
+    auto *waveformRight = dialog.findChild<QWidget *>(QStringLiteral("waveformRightPlot"));
+    auto *spectrogramLeft = dialog.findChild<QWidget *>(QStringLiteral("spectrogramPlot"));
+    auto *spectrogramRight = dialog.findChild<QWidget *>(QStringLiteral("spectrogramRightPlot"));
+    QVERIFY(channel);
+    QVERIFY(views);
+    QVERIFY(waveformLeft);
+    QVERIFY(waveformRight);
+    QVERIFY(spectrogramLeft);
+    QVERIFY(spectrogramRight);
+
+    dialog.show();
+    channel->setCurrentIndex(2);
+    QCoreApplication::processEvents();
+    QVERIFY(!waveformRight->isHidden());
+    QVERIFY(!spectrogramRight->isHidden());
+    const int dualWaveformWidth = waveformLeft->width();
+    const int dualSpectrogramWidth = spectrogramLeft->width();
+
+    QWidget *waveformPage = views->widget(0);
+    QVERIFY(dualWaveformWidth > waveformPage->width() / 2);
+    const QPoint waveformLeftPosition = waveformLeft->mapTo(waveformPage, QPoint(0, 0));
+    const QPoint waveformRightPosition = waveformRight->mapTo(waveformPage, QPoint(0, 0));
+    QVERIFY(waveformLeftPosition.y() < waveformRightPosition.y());
+    QCOMPARE(waveformLeft->width(), waveformRight->width());
+
+    QWidget *spectrogramPage = views->widget(1);
+    QVERIFY(dualSpectrogramWidth > spectrogramPage->width() / 2);
+    const QPoint spectrogramLeftPosition = spectrogramLeft->mapTo(spectrogramPage, QPoint(0, 0));
+    const QPoint spectrogramRightPosition = spectrogramRight->mapTo(spectrogramPage, QPoint(0, 0));
+    QVERIFY(spectrogramLeftPosition.y() < spectrogramRightPosition.y());
+    QCOMPARE(spectrogramLeft->width(), spectrogramRight->width());
+
+    channel->setCurrentIndex(0);
+    QCoreApplication::processEvents();
+    QVERIFY(waveformRight->parentWidget()->isHidden());
+    QVERIFY(spectrogramRight->parentWidget()->isHidden());
+    QCOMPARE(waveformLeft->width(), dualWaveformWidth);
+    QCOMPARE(spectrogramLeft->width(), dualSpectrogramWidth);
+}
+
+void ThemeTests::audioInspectionCancelsPendingPhaseWhenReturningToChannels()
+{
+    AudioInspectionDialog dialog;
+    Project project;
+    project.tempoBpm = 60.0;
+    project.sampleRate = 8192;
+    Track first;
+    first.name = QStringLiteral("First");
+    first.chunks = {{440.0, 1.0, false, false}};
+    Track second;
+    second.name = QStringLiteral("Second");
+    second.chunks = {{660.0, 1.0, false, false}};
+    project.tracks = {first, second};
+    dialog.setProjectAudio(project, project.sampleRate, 0);
+
+    auto *status = dialog.findChild<QLabel *>(QStringLiteral("inspectionStatusLabel"));
+    auto *phaseSource = dialog.findChild<QComboBox *>(QStringLiteral("inspectionPhaseSourceA"));
+    QVERIFY(status);
+    QVERIFY(phaseSource);
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("STFT ready")), 5000);
+    QCOMPARE(phaseSource->findData(0) >= 0, true);
+    QCOMPARE(phaseSource->findData(-1) >= 0, true);
+
+    phaseSource->setCurrentIndex(phaseSource->findData(0));
+    phaseSource->setCurrentIndex(phaseSource->findData(-1));
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QString error;
+    QVERIFY2(dialog.exportPdfReport(directory.filePath(QStringLiteral("phase-cancel.pdf")), false, &error),
+             qPrintable(error));
+}
+
+void ThemeTests::audioInspectionHandlesEmptyAndLowRateBuffers()
+{
+    AudioInspectionDialog dialog;
+    auto *waveform = dialog.findChild<QWidget *>(QStringLiteral("waveformPlot"));
+    QVERIFY(waveform);
+    const auto zoomTime = [](QWidget *plot) {
+        const QPoint center = plot->rect().center();
+        QWheelEvent event(QPointF(center), QPointF(plot->mapToGlobal(center)), QPoint(), QPoint(0, 120),
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(plot, &event);
+    };
+
+    zoomTime(waveform);
+    dialog.setAudioBuffer({}, QStringLiteral("loading.wav"));
+    auto *status = dialog.findChild<QLabel *>(QStringLiteral("inspectionStatusLabel"));
+    QVERIFY(status);
+    QVERIFY(status->text().contains(QStringLiteral("no samples")));
+    zoomTime(waveform);
+
+    FloatAudioBuffer lowRate{1, 1, QVector<float>(1, 0.5F)};
+    dialog.setAudioBuffer(std::move(lowRate), QStringLiteral("low-rate.wav"));
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("STFT ready")), 5000);
+    zoomTime(waveform);
+}
+
+void ThemeTests::mainWindowOpensAudioInspection()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QSettings settings(directory.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    auto &application = *qobject_cast<QApplication *>(QCoreApplication::instance());
+    ThemeController controller(application, settings);
+    MainWindow window(controller);
+    window.show();
+    QCoreApplication::processEvents();
+
+    auto *action = window.findChild<QAction *>(QStringLiteral("audioInspectionAction"));
+    QVERIFY(action);
+    action->trigger();
+    auto *dialog = window.findChild<AudioInspectionDialog *>(QStringLiteral("audioInspectionDialog"));
+    QVERIFY(dialog);
+    QVERIFY(dialog->isVisible());
+    QVERIFY(dialog->findChild<QWidget *>(QStringLiteral("waveformPlot")));
+    QVERIFY(dialog->findChild<QWidget *>(QStringLiteral("spectrogramPlot")));
+    QVERIFY(dialog->findChild<QWidget *>(QStringLiteral("phasePlot")));
 }
 
 QTEST_MAIN(ThemeTests)
