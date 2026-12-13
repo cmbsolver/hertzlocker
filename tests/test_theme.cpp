@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "spectrumdialog.h"
 #include "theme.h"
 #include "timeline.h"
 
@@ -32,6 +33,58 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <cmath>
+#include <numbers>
+
+namespace {
+
+void appendWaveU16(QByteArray &bytes, quint16 value)
+{
+    bytes.append(static_cast<char>(value & 0xff));
+    bytes.append(static_cast<char>((value >> 8) & 0xff));
+}
+
+void appendWaveU32(QByteArray &bytes, quint32 value)
+{
+    for (int index = 0; index < 4; ++index) {
+        bytes.append(static_cast<char>((value >> (index * 8)) & 0xff));
+    }
+}
+
+QString writeSpectrumFixture(QTemporaryDir &directory)
+{
+    constexpr int sampleRate = 8192;
+    constexpr int frameCount = sampleRate * 2;
+    QByteArray data;
+    data.reserve(frameCount * 2);
+    for (int frame = 0; frame < frameCount; ++frame) {
+        const double sample = 0.5 * std::sin(2.0 * std::numbers::pi * 440.0 * frame / sampleRate);
+        const qint16 pcm = static_cast<qint16>(std::lrint(sample * 32767.0));
+        appendWaveU16(data, static_cast<quint16>(pcm));
+    }
+    QByteArray body("WAVEfmt ", 8);
+    appendWaveU32(body, 16);
+    appendWaveU16(body, 1);
+    appendWaveU16(body, 1);
+    appendWaveU32(body, sampleRate);
+    appendWaveU32(body, sampleRate * 2);
+    appendWaveU16(body, 2);
+    appendWaveU16(body, 16);
+    body.append("data", 4);
+    appendWaveU32(body, static_cast<quint32>(data.size()));
+    body.append(data);
+    QByteArray wave("RIFF", 4);
+    appendWaveU32(wave, static_cast<quint32>(body.size()));
+    wave.append(body);
+    const QString path = directory.filePath(QStringLiteral("spectrum-tone.wav"));
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(wave) != wave.size()) {
+        return {};
+    }
+    return path;
+}
+
+} // namespace
 
 class ThemeTests : public QObject {
     Q_OBJECT
@@ -48,6 +101,7 @@ private slots:
     void mainWindowCanImportCsv();
     void transportButtonsNavigateMarkerAndRefreshIcons();
     void mainWindowExportsWavWithProgressAndCancellation();
+    void mainWindowOpensSpectrumAnalyzer();
 };
 
 void ThemeTests::preferenceLoadsAndPaletteSwitches()
@@ -960,6 +1014,90 @@ void ThemeTests::mainWindowExportsWavWithProgressAndCancellation()
     QFile completedFile(completedPath);
     QVERIFY(completedFile.open(QIODevice::ReadOnly));
     QCOMPARE(completedFile.read(4), QByteArrayLiteral("RIFF"));
+}
+
+void ThemeTests::mainWindowOpensSpectrumAnalyzer()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString wavPath = writeSpectrumFixture(directory);
+    QVERIFY(!wavPath.isEmpty());
+    QSettings settings(directory.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+
+    auto &application = *qobject_cast<QApplication *>(QCoreApplication::instance());
+    ThemeController controller(application, settings);
+    MainWindow window(controller);
+    window.show();
+    QCoreApplication::processEvents();
+
+    auto *action = window.findChild<QAction *>(QStringLiteral("spectrumAnalyzerAction"));
+    QVERIFY(action);
+    const QString initialWindowTitle = window.windowTitle();
+    action->trigger();
+    auto *spectrumDialog = window.findChild<SpectrumDialog *>();
+    QVERIFY(spectrumDialog);
+    QVERIFY(spectrumDialog->isVisible());
+    QCOMPARE(window.windowTitle(), initialWindowTitle);
+
+    QString dialogError;
+    QTimer::singleShot(0, &window, [&dialogError, wavPath] {
+        auto *fileDialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        if (!fileDialog) {
+            dialogError = QStringLiteral("Spectrum WAV chooser was not available.");
+            return;
+        }
+        fileDialog->selectFile(wavPath);
+        QMetaObject::invokeMethod(fileDialog, "accept", Qt::DirectConnection);
+    });
+    auto *openButton = spectrumDialog->findChild<QPushButton *>(QStringLiteral("openSpectrumWavButton"));
+    QVERIFY(openButton);
+    openButton->click();
+    QVERIFY2(dialogError.isEmpty(), qPrintable(dialogError));
+    QCOMPARE(spectrumDialog->loadedFilePath(), wavPath);
+    QCOMPARE(spectrumDialog->spectrum().sampleRate, 8192);
+    QCOMPARE(spectrumDialog->spectrum().channels, 1);
+    QVERIFY(std::abs(spectrumDialog->spectrum().peakFrequencyHz - 440.0) < 1.0);
+    QVERIFY(spectrumDialog->findChild<QLabel *>(QStringLiteral("spectrumInfoLabel"))->text()
+                .contains(QStringLiteral("Hz/bin")));
+    QVERIFY(spectrumDialog->findChild<QLabel *>(QStringLiteral("spectrumStatusLabel"))->text()
+                .contains(QStringLiteral("Analysis complete")));
+
+    QWidget *plot = spectrumDialog->findChild<QWidget *>(QStringLiteral("spectrumPlot"));
+    QVERIFY(plot);
+    const QImage renderedPlot = plot->grab().toImage();
+    QVERIFY(!renderedPlot.isNull());
+    const QColor highlight = plot->palette().color(QPalette::Highlight);
+    bool foundSpectrumPixel = false;
+    for (int y = 0; y < renderedPlot.height() && !foundSpectrumPixel; ++y) {
+        for (int x = 0; x < renderedPlot.width(); ++x) {
+            if (renderedPlot.pixelColor(x, y) == highlight) {
+                foundSpectrumPixel = true;
+                break;
+            }
+        }
+    }
+    QVERIFY(foundSpectrumPixel);
+
+    bool sawProgressDialog = false;
+    QTimer::singleShot(0, &window, [&sawProgressDialog] {
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+            auto *progress = qobject_cast<QProgressDialog *>(widget);
+            if (progress && progress->isVisible()) {
+                sawProgressDialog = true;
+                progress->cancel();
+                return;
+            }
+        }
+    });
+    QVERIFY(!spectrumDialog->analyzeFile(wavPath));
+    QVERIFY(sawProgressDialog);
+    QCOMPARE(spectrumDialog->loadedFilePath(), wavPath);
+    QVERIFY(spectrumDialog->findChild<QLabel *>(QStringLiteral("spectrumStatusLabel"))->text()
+                .contains(QStringLiteral("cancelled")));
+
+    QVERIFY(!spectrumDialog->analyzeFile(directory.filePath(QStringLiteral("missing.wav"))));
+    QCOMPARE(spectrumDialog->loadedFilePath(), wavPath);
+    QVERIFY(!spectrumDialog->findChild<QLabel *>(QStringLiteral("spectrumStatusLabel"))->text().isEmpty());
 }
 
 QTEST_MAIN(ThemeTests)

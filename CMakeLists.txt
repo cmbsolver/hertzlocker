@@ -20,6 +20,7 @@ add_library(hertzlocker_core
     src/csvimport.cpp
     src/project.cpp
     src/audio.cpp
+    src/spectrum.cpp
 )
 target_include_directories(hertzlocker_core PUBLIC src)
 target_link_libraries(hertzlocker_core PUBLIC Qt6::Core Qt6::Multimedia)
@@ -28,6 +29,7 @@ add_library(hertzlocker_ui
     src/mainwindow.cpp
     src/theme.cpp
     src/timeline.cpp
+    src/spectrumdialog.cpp
 )
 target_link_libraries(hertzlocker_ui PUBLIC hertzlocker_core Qt6::Widgets)
 

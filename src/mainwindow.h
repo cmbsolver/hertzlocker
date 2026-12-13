@@ -5,6 +5,7 @@
 #include "theme.h"
 
 #include <QMainWindow>
+#include <QPointer>
 
 class QCheckBox;
 class QComboBox;
@@ -15,6 +16,7 @@ class QSpinBox;
 class QDoubleSpinBox;
 class QTimer;
 class TimelineWidget;
+class SpectrumDialog;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -36,6 +38,7 @@ private:
     bool saveToPath(const QString &path);
     bool saveProjectAs();
     void openProject();
+    void openSpectrumAnalyzer();
     void importCsv();
     void newProject();
     void exportAudio();
@@ -77,6 +80,7 @@ private:
     int m_selectedTrack = 0;
 
     TimelineWidget *m_timeline = nullptr;
+    QPointer<SpectrumDialog> m_spectrumDialog;
     QScrollArea *m_scrollArea = nullptr;
     QDoubleSpinBox *m_tempo = nullptr;
     QSpinBox *m_numerator = nullptr;

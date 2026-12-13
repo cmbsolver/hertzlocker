@@ -1,11 +1,14 @@
 #include "audio.h"
+#include "spectrum.h"
 
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <numbers>
 
 class AudioTests : public QObject {
     Q_OBJECT
@@ -20,7 +23,116 @@ private slots:
     void wavExportWrites24BitPcm();
     void wavExportReportsProgressAndHonorsCancellation();
     void wavExportHandlesEmptyOutputAndWriteFailure();
+    void spectrumFindsToneAndPreservesStereoPhase();
+    void spectrumSupportsPcmFloatAndExtensibleWav();
+    void spectrumHandlesSilenceShortFilesAndOddChunks();
+    void spectrumRejectsInvalidFilesAndHonorsCancellation();
 };
+
+namespace {
+
+void appendU16(QByteArray &bytes, quint16 value)
+{
+    bytes.append(static_cast<char>(value & 0xff));
+    bytes.append(static_cast<char>((value >> 8) & 0xff));
+}
+
+void appendU32(QByteArray &bytes, quint32 value)
+{
+    for (int index = 0; index < 4; ++index) {
+        bytes.append(static_cast<char>((value >> (index * 8)) & 0xff));
+    }
+}
+
+void appendChunk(QByteArray &body, const QByteArray &id, const QByteArray &data)
+{
+    body.append(id);
+    appendU32(body, static_cast<quint32>(data.size()));
+    body.append(data);
+    if (data.size() & 1) {
+        body.append('\0');
+    }
+}
+
+QByteArray makeWave(const QVector<double> &interleavedSamples, int sampleRate, int channels,
+                    int bits, int encoding = 1, bool extensible = false, bool oddChunk = false)
+{
+    QByteArray body("WAVE", 4);
+    if (oddChunk) {
+        appendChunk(body, QByteArrayLiteral("JUNK"), QByteArrayLiteral("x"));
+    }
+    QByteArray format;
+    appendU16(format, extensible ? 0xfffe : static_cast<quint16>(encoding));
+    appendU16(format, static_cast<quint16>(channels));
+    appendU32(format, static_cast<quint32>(sampleRate));
+    const int bytesPerSample = bits / 8;
+    appendU32(format, static_cast<quint32>(sampleRate * channels * bytesPerSample));
+    appendU16(format, static_cast<quint16>(channels * bytesPerSample));
+    appendU16(format, static_cast<quint16>(bits));
+    if (extensible) {
+        appendU16(format, 22);
+        appendU16(format, static_cast<quint16>(bits));
+        appendU32(format, 0);
+        format.append(encoding == 3 ? QByteArray::fromHex("0300000000001000800000aa00389b71")
+                                    : QByteArray::fromHex("0100000000001000800000aa00389b71"));
+    }
+    appendChunk(body, QByteArrayLiteral("fmt "), format);
+
+    QByteArray samples;
+    for (const double sample : interleavedSamples) {
+        const double clamped = std::clamp(sample, -1.0, 1.0);
+        if (encoding == 3) {
+            if (bits == 32) {
+                appendU32(samples, std::bit_cast<quint32>(static_cast<float>(clamped)));
+            } else {
+                const quint64 value = std::bit_cast<quint64>(clamped);
+                for (int index = 0; index < 8; ++index) {
+                    samples.append(static_cast<char>((value >> (index * 8)) & 0xff));
+                }
+            }
+        } else if (bits == 8) {
+            samples.append(static_cast<char>(std::clamp(std::lround(clamped * 127.0) + 128L, 0L, 255L)));
+        } else {
+            const qint64 scale = (qint64{1} << (bits - 1)) - 1;
+            const qint64 value = std::clamp(std::llround(clamped * scale), -scale - 1, scale);
+            const quint64 raw = static_cast<quint64>(value);
+            for (int index = 0; index < bytesPerSample; ++index) {
+                samples.append(static_cast<char>((raw >> (index * 8)) & 0xff));
+            }
+        }
+    }
+    appendChunk(body, QByteArrayLiteral("data"), samples);
+    QByteArray wave("RIFF", 4);
+    appendU32(wave, static_cast<quint32>(body.size()));
+    wave.append(body);
+    return wave;
+}
+
+QVector<double> makeTone(int frames, int sampleRate, int channels, double frequency, double amplitude,
+                         bool invertRight = false)
+{
+    QVector<double> samples;
+    samples.reserve(frames * channels);
+    for (int frame = 0; frame < frames; ++frame) {
+        const double value = amplitude * std::sin(2.0 * std::numbers::pi * frequency * frame / sampleRate);
+        for (int channel = 0; channel < channels; ++channel) {
+            samples.append(invertRight && channel == 1 ? -value : value);
+        }
+    }
+    return samples;
+}
+
+QString writeWave(QTemporaryDir &directory, const QString &name, const QByteArray &wave)
+{
+    const QString path = directory.filePath(name);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(wave) != wave.size()) {
+        return {};
+    }
+    return path;
+}
+
+} // namespace
 
 void AudioTests::sectionRepeatMapsSelectedOverlapOnly()
 {
@@ -217,6 +329,144 @@ void AudioTests::wavExportHandlesEmptyOutputAndWriteFailure()
 
     QVERIFY(!exportWav(project, directory.path(), {0.0, 0.0, 8000, 1}, &error));
     QVERIFY(!error.isEmpty());
+}
+
+void AudioTests::spectrumFindsToneAndPreservesStereoPhase()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    constexpr int sampleRate = 8192;
+    constexpr double frequency = 440.0;
+    const QString monoPath = writeWave(directory, QStringLiteral("mono.wav"),
+        makeWave(makeTone(sampleRate * 2, sampleRate, 1, frequency, 0.5), sampleRate, 1, 16));
+    QVERIFY(!monoPath.isEmpty());
+
+    SpectrumData mono;
+    QString error;
+    QVERIFY2(analyzeWavSpectrum(monoPath, &mono, &error), qPrintable(error));
+    QCOMPARE(mono.sampleRate, sampleRate);
+    QCOMPARE(mono.channels, 1);
+    QCOMPARE(mono.frameCount, sampleRate * 2);
+    QCOMPARE(mono.fftSize, 8192);
+    QVERIFY(std::abs(mono.peakFrequencyHz - frequency) < 1.0);
+    QVERIFY2(std::abs(mono.peakLevelDbFs - 20.0 * std::log10(0.5)) < 0.1,
+             qPrintable(QStringLiteral("Peak level was %1 dBFS").arg(mono.peakLevelDbFs)));
+
+    const QString stereoPath = writeWave(directory, QStringLiteral("phase.wav"),
+        makeWave(makeTone(sampleRate, sampleRate, 2, 1000.0, 0.5, true), sampleRate, 2, 24));
+    QVERIFY(!stereoPath.isEmpty());
+    SpectrumData stereo;
+    QVERIFY2(analyzeWavSpectrum(stereoPath, &stereo, &error), qPrintable(error));
+    QCOMPARE(stereo.channels, 2);
+    QVERIFY(std::abs(stereo.peakFrequencyHz - 1000.0) < 1.0);
+    QVERIFY(std::abs(stereo.peakLevelDbFs - 20.0 * std::log10(0.5)) < 0.1);
+}
+
+void AudioTests::spectrumSupportsPcmFloatAndExtensibleWav()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    constexpr int sampleRate = 8192;
+    const QVector<double> samples = makeTone(sampleRate, sampleRate, 1, 1000.0, 0.5);
+    const struct {
+        int bits;
+        int encoding;
+        bool extensible;
+        const char *name;
+    } cases[] = {
+        {8, 1, false, "pcm8.wav"},
+        {16, 1, false, "pcm16.wav"},
+        {24, 1, true, "pcm24-extensible.wav"},
+        {32, 1, false, "pcm32.wav"},
+        {32, 3, false, "float32.wav"},
+        {64, 3, false, "float64.wav"},
+        {32, 3, true, "float32-extensible.wav"}
+    };
+    for (const auto &testCase : cases) {
+        const QString path = writeWave(directory, QString::fromLatin1(testCase.name),
+            makeWave(samples, sampleRate, 1, testCase.bits, testCase.encoding, testCase.extensible));
+        QVERIFY(!path.isEmpty());
+        SpectrumData spectrum;
+        QString error;
+        QVERIFY2(analyzeWavSpectrum(path, &spectrum, &error), qPrintable(error));
+        QVERIFY2(std::abs(spectrum.peakFrequencyHz - 1000.0) < 1.0, testCase.name);
+        QVERIFY2(std::abs(spectrum.peakLevelDbFs - 20.0 * std::log10(0.5)) < 0.2,
+                 qPrintable(QStringLiteral("%1 peak level was %2 dBFS").arg(QLatin1String(testCase.name))
+                                .arg(spectrum.peakLevelDbFs)));
+    }
+}
+
+void AudioTests::spectrumHandlesSilenceShortFilesAndOddChunks()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    constexpr int sampleRate = 8192;
+    QVector<double> silence(sampleRate, 0.0);
+    const QString silencePath = writeWave(directory, QStringLiteral("silence.wav"),
+        makeWave(silence, sampleRate, 1, 16, 1, false, true));
+    QVERIFY(!silencePath.isEmpty());
+    SpectrumData silentSpectrum;
+    QString error;
+    QVERIFY2(analyzeWavSpectrum(silencePath, &silentSpectrum, &error), qPrintable(error));
+    QVERIFY(std::all_of(silentSpectrum.levelsDbFs.cbegin(), silentSpectrum.levelsDbFs.cend(),
+                        [](double level) { return level == -120.0; }));
+
+    const QString shortPath = writeWave(directory, QStringLiteral("short.wav"),
+        makeWave(makeTone(128, sampleRate, 1, 440.0, 0.5), sampleRate, 1, 16));
+    QVERIFY(!shortPath.isEmpty());
+    SpectrumData shortSpectrum;
+    QVERIFY2(analyzeWavSpectrum(shortPath, &shortSpectrum, &error), qPrintable(error));
+    QCOMPARE(shortSpectrum.frameCount, 128);
+    QCOMPARE(shortSpectrum.frequenciesHz.size(), shortSpectrum.fftSize / 2 + 1);
+    QVERIFY(std::isfinite(shortSpectrum.peakLevelDbFs));
+}
+
+void AudioTests::spectrumRejectsInvalidFilesAndHonorsCancellation()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString invalidPath = writeWave(directory, QStringLiteral("broken.wav"), QByteArrayLiteral("RIFFbad"));
+    QVERIFY(!invalidPath.isEmpty());
+    SpectrumData result;
+    result.sampleRate = 12345;
+    result.peakFrequencyHz = 678.0;
+    QString error;
+    QVERIFY(!analyzeWavSpectrum(invalidPath, &result, &error));
+    QVERIFY(!error.isEmpty());
+    QCOMPARE(result.sampleRate, 12345);
+    QCOMPARE(result.peakFrequencyHz, 678.0);
+
+    QByteArray partialFrame = makeWave(QVector<double>(7, 0.25), 8192, 1, 16);
+    partialFrame[40] = 13;
+    const QString partialPath = writeWave(directory, QStringLiteral("partial-frame.wav"), partialFrame);
+    QVERIFY(!partialPath.isEmpty());
+    QVERIFY(!analyzeWavSpectrum(partialPath, &result, &error));
+    QVERIFY(error.contains(QStringLiteral("partial audio frame")));
+    QCOMPARE(result.sampleRate, 12345);
+
+    constexpr int sampleRate = 8192;
+    const QString validPath = writeWave(directory, QStringLiteral("valid.wav"),
+        makeWave(makeTone(sampleRate * 3, sampleRate, 1, 440.0, 0.5), sampleRate, 1, 16));
+    QVERIFY(!validPath.isEmpty());
+    bool progressStarted = false;
+    bool progressCanceled = false;
+    int progressCalls = 0;
+    QVERIFY(!analyzeWavSpectrum(validPath, &result, &error,
+        [&progressStarted, &progressCanceled, &progressCalls](qint64 completed, qint64 total) {
+            ++progressCalls;
+            if (completed == 0) {
+                progressStarted = total > 0;
+                return true;
+            }
+            progressCanceled = completed > 0;
+            return false;
+        }));
+    QVERIFY(progressStarted);
+    QVERIFY(progressCanceled);
+    QVERIFY(progressCalls >= 2);
+    QVERIFY(error.isEmpty());
+    QCOMPARE(result.sampleRate, 12345);
+    QCOMPARE(result.peakFrequencyHz, 678.0);
 }
 
 QTEST_APPLESS_MAIN(AudioTests)

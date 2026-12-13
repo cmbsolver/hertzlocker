@@ -10,6 +10,7 @@ Project repository: <https://github.com/cmbsolver/hertzlocker>
 - Configurable tempo, time signature, and audio sample rate (48 kHz initially).
 - Finite section repeats, per-chunk repeats to the original piece end, and playback-only whole-piece looping.
 - Versioned JSON project files, selection-based playback/export, and 24-bit PCM WAV export.
+- A separate WAV spectrum analyzer with a frequency/dBFS graph.
 - CSV chunk import with track placement, labels, beat lengths, and frequencies.
 - System, light, and dark appearances, with the selected preference remembered independently of project files.
 
@@ -41,6 +42,8 @@ The supported release baselines are Windows 11, macOS 14, and Ubuntu 22.04. Buil
 Choose **File > Import CSV…** to append chunks from a UTF-8 comma-separated file. Each row has four columns: one-based track number, chunk label, duration in beats, and frequency in hertz; frequency `0` creates a rest. An optional first row may be `track,label,beats,frequency`. Quote fields containing commas, line breaks, or double quotes using standard CSV quoting. Existing tracks and project settings are preserved, and missing tracks are created as `Track N` up to track 1024. The complete file is validated before import, so invalid rows do not partially change the project.
 
 Choose **View > Appearance** to follow the system appearance or switch immediately to Light or Dark. The choice is saved as an application preference and does not modify the current project.
+
+Choose **View > Spectrum analyzer…** to open a separate window and inspect a WAV file without changing the current project. It reads uncompressed PCM (8/16/24/32-bit) and IEEE float (32/64-bit) WAV files, including extensible WAV headers. The graph uses a logarithmic frequency axis and dBFS level; it averages windowed FFT power across the whole file and across channels, so opposite-phase stereo does not cancel. The 8192-sample FFT with 50% overlap gives a bin spacing of sample-rate / 8192 Hz; short files are zero-padded. Large files are analyzed incrementally with progress and cancellation.
 
 Frequencies at or above half the selected sample rate are warned about but are allowed. Playback checks the audio device's supported format and asks for a different choice when the rate is unsupported. Mono output ignores pan; clipping is not automatically reduced.
 

@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 
 #include "csvimport.h"
+#include "spectrumdialog.h"
 #include "timeline.h"
 
 #include <QAction>
@@ -271,6 +272,9 @@ void MainWindow::createMenus()
     edit->addAction(QStringLiteral("Add chunk to selected track"), this, [this] { addChunk(m_selectedTrack); });
 
     QMenu *view = menuBar()->addMenu(QStringLiteral("&View"));
+    QAction *spectrumAction = view->addAction(QStringLiteral("Spectrum analyzer…"), this,
+                                              &MainWindow::openSpectrumAnalyzer);
+    spectrumAction->setObjectName(QStringLiteral("spectrumAnalyzerAction"));
     QMenu *appearance = view->addMenu(QStringLiteral("Appearance"));
     appearance->setObjectName(QStringLiteral("appearanceMenu"));
     auto *appearanceGroup = new QActionGroup(appearance);
@@ -295,6 +299,17 @@ void MainWindow::createMenus()
 
     QMenu *help = menuBar()->addMenu(QStringLiteral("&Help"));
     help->addAction(QStringLiteral("&About"), this, &MainWindow::showAbout);
+}
+
+void MainWindow::openSpectrumAnalyzer()
+{
+    if (!m_spectrumDialog) {
+        m_spectrumDialog = new SpectrumDialog(this);
+        m_spectrumDialog->setAttribute(Qt::WA_DeleteOnClose);
+    }
+    m_spectrumDialog->show();
+    m_spectrumDialog->raise();
+    m_spectrumDialog->activateWindow();
 }
 
 void MainWindow::createUi()
