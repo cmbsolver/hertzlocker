@@ -1,6 +1,7 @@
 #include "audio.h"
 
-#include <QFileInfo>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QtTest>
 
 #include <algorithm>
@@ -17,7 +18,8 @@ private slots:
     void chunkRepeatOverridesLaterChunksUntilPieceEnd();
     void monoMixIgnoresPanAndMuteOverridesSolo();
     void wavExportWrites24BitPcm();
-    void mp3ExportReportsAvailability();
+    void wavExportReportsProgressAndHonorsCancellation();
+    void wavExportHandlesEmptyOutputAndWriteFailure();
 };
 
 void AudioTests::sectionRepeatMapsSelectedOverlapOnly()
@@ -149,26 +151,72 @@ void AudioTests::wavExportWrites24BitPcm()
     QCOMPARE(file.size(), 44 + 4800 * 3);
 }
 
-void AudioTests::mp3ExportReportsAvailability()
+void AudioTests::wavExportReportsProgressAndHonorsCancellation()
 {
     Project project;
+    project.tempoBpm = 60.0;
     Track track;
-    track.chunks = {{440.0, 1.0, false, false}};
+    track.chunks = {{440.0, 4.0, false, false}};
     project.tracks = {track};
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    const QString path = directory.filePath(QStringLiteral("tone.mp3"));
+
+    QVector<qint64> completedFrames;
+    QVector<qint64> totalFrames;
     QString error;
-    const bool exported = exportMp3(project, path, {0.0, 0.1, 48000, 2, -1.0, -1.0, 1}, 192, &error);
-    if (mp3EncodingAvailable()) {
-        QVERIFY2(exported, qPrintable(error));
-        QVERIFY(QFileInfo::exists(path));
-        QVERIFY(QFileInfo(path).size() > 0);
-    } else {
-        QVERIFY(!exported);
-        QVERIFY(error.contains(QStringLiteral("LAME")));
-        QVERIFY(!QFileInfo::exists(path));
-    }
+    const QString path = directory.filePath(QStringLiteral("tone.wav"));
+    const AudioRenderOptions repeatedOptions{0.0, 2.0, 8000, 1, 1.0, 1.5, 3};
+    QVERIFY2(exportWav(project, path, repeatedOptions, &error,
+                       [&completedFrames, &totalFrames](qint64 completed, qint64 total) {
+                           completedFrames.append(completed);
+                           totalFrames.append(total);
+                           return true;
+                       }), qPrintable(error));
+    QCOMPARE(completedFrames.first(), 0);
+    QCOMPARE(completedFrames.last(), 24000);
+    QCOMPARE(totalFrames.size(), completedFrames.size());
+    QVERIFY(std::all_of(totalFrames.cbegin(), totalFrames.cend(), [](qint64 total) { return total == 24000; }));
+    QVERIFY(std::is_sorted(completedFrames.cbegin(), completedFrames.cend()));
+    QVERIFY(completedFrames.size() > 2);
+
+    const QByteArray original = QByteArrayLiteral("existing destination");
+    QFile existingFile(path);
+    QVERIFY(existingFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(existingFile.write(original), original.size());
+    existingFile.close();
+
+    error.clear();
+    QVERIFY(!exportWav(project, path, {0.0, 4.0, 8000, 1, -1.0, -1.0, 1}, &error,
+                       [](qint64 completed, qint64) { return completed < 4096; }));
+    QVERIFY(error.isEmpty());
+    QVERIFY(existingFile.open(QIODevice::ReadOnly));
+    QCOMPARE(existingFile.readAll(), original);
+}
+
+void AudioTests::wavExportHandlesEmptyOutputAndWriteFailure()
+{
+    Project project;
+    Track track;
+    project.tracks = {track};
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    const QString path = directory.filePath(QStringLiteral("empty.wav"));
+    QVector<QPair<qint64, qint64>> updates;
+    QString error;
+    QVERIFY2(exportWav(project, path, {0.0, 0.0, 8000, 1}, &error,
+                       [&updates](qint64 completed, qint64 total) {
+                           updates.append({completed, total});
+                           return true;
+                       }), qPrintable(error));
+    QCOMPARE(updates.size(), 1);
+    QCOMPARE(updates.first(), qMakePair(qint64(0), qint64(0)));
+    QFile emptyFile(path);
+    QVERIFY(emptyFile.open(QIODevice::ReadOnly));
+    QCOMPARE(emptyFile.size(), qint64(44));
+
+    QVERIFY(!exportWav(project, directory.path(), {0.0, 0.0, 8000, 1}, &error));
+    QVERIFY(!error.isEmpty());
 }
 
 QTEST_APPLESS_MAIN(AudioTests)

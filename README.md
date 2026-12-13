@@ -11,12 +11,11 @@ Project repository: <https://github.com/cmbsolver/hertzlocker>
 - Finite section repeats, per-chunk repeats to the original piece end, and playback-only whole-piece looping.
 - Versioned JSON project files, selection-based playback/export, and 24-bit PCM WAV export.
 - CSV chunk import with track placement, labels, beat lengths, and frequencies.
-- Selectable-bitrate MP3 export through the in-process LGPL LAME library when its development files are present at build time.
 - System, light, and dark appearances, with the selected preference remembered independently of project files.
 
 ## Build from source
 
-Requirements: CMake 3.25+, a C++20 compiler, and **Qt 6.11.2** with Core, Widgets, and Multimedia. The project pins this Qt release in `CMakeLists.txt`. Qt Test is needed for tests. Install the LGPL-licensed LAME development package to enable MP3 encoding; otherwise the application reports MP3 export as unavailable. Do not use a command-line MP3 encoder: encoding is intentionally performed in-process.
+Requirements: CMake 3.25+, a C++20 compiler, and **Qt 6.11.2** with Core, Widgets, and Multimedia. The project pins this Qt release in `CMakeLists.txt`. Qt Test is needed for tests.
 
 On Ubuntu 22.04, install the compiler, CMake, and matching Qt 6.11.2 development packages using the Qt online installer or a compatible package source. Then configure and build:
 
@@ -36,8 +35,8 @@ The supported release baselines are Windows 11, macOS 14, and Ubuntu 22.04. Buil
 2. Click **Add track**, or click **New chunk** to choose its destination track; dragging **New chunk** onto a row preselects that track. Right-click a track and choose **Add chunk to this track…** to create one there directly. In the dialog choose a tone or rest and enter its duration in beats; tone frequencies display to 0.01 Hz.
 3. Drag chunks to reorder them or move them between tracks; the target row and insertion point are highlighted while dragging. Right-click a chunk for editing, deletion, or repeat-to-piece-end; edit its optional label in the chunk dialog. Use the row sliders or numeric fields for volume and stereo pan (`-1` is left, `0` is center, `+1` is right), and right-click a track to rename or add a chunk; mute and solo remain in the row controls.
 4. Click the timeline to position playback or drag to select a section. Use **Repeat region…** to set a finite start-inclusive/end-exclusive region and total play count.
-   The transport row provides icon buttons with tooltips, plus marker navigation to the start or end and backward/forward steps of 30 seconds or 1 second. Navigation clamps to the piece; playback continues from the new marker, and a selected range applies when the marker is inside it.
-5. Save as a `.hertzlocker.json` project. Export creates one mixed WAV or MP3 file; a selected timeline range is exported when present.
+   The transport row provides icon buttons with tooltips, plus marker navigation to the start or end and backward/forward steps of 30 seconds or 1 second. The marker stays centered and the timeline auto-scrolls during navigation and playback; scrolling clamps at the timeline edges. Navigation clamps to the piece; playback continues from the new marker, and a selected range applies when the marker is inside it.
+5. Save as a `.hertzlocker.json` project. Export creates one mixed 24-bit PCM WAV file; a selected timeline range is exported when present. A progress dialog tracks rendering and allows cancellation without replacing an existing file.
 
 Choose **File > Import CSV…** to append chunks from a UTF-8 comma-separated file. Each row has four columns: one-based track number, chunk label, duration in beats, and frequency in hertz; frequency `0` creates a rest. An optional first row may be `track,label,beats,frequency`. Quote fields containing commas, line breaks, or double quotes using standard CSV quoting. Existing tracks and project settings are preserved, and missing tracks are created as `Track N` up to track 1024. The complete file is validated before import, so invalid rows do not partially change the project.
 
@@ -47,4 +46,4 @@ Frequencies at or above half the selected sample rate are warned about but are a
 
 ## Licensing
 
-The application is GPLv3; see `LICENSE`. Qt modules and optional LAME are open-source dependencies, but their exact versions and distribution terms must be checked and notices/source access included with releases. See `THIRD_PARTY_NOTICES.md`; this is project guidance, not legal advice.
+The application is GPLv3; see `LICENSE`. Qt modules are open-source dependencies, but their exact versions and distribution terms must be checked and notices/source access included with releases. See `THIRD_PARTY_NOTICES.md`; this is project guidance, not legal advice.

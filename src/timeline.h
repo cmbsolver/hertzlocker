@@ -16,6 +16,7 @@ public:
 
     void setProject(const Project &project);
     void setPosition(double seconds);
+    int positionPixel() const;
     void setSelection(double startSeconds, double endSeconds);
     bool hasSelection() const;
     double selectionStartSeconds() const;

@@ -25,8 +25,10 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
+#include <QProgressDialog>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStatusBar>
@@ -171,55 +173,35 @@ public:
     explicit ExportDialog(QWidget *parent)
         : QDialog(parent)
     {
-        setWindowTitle(QStringLiteral("Export audio"));
+        setWindowTitle(QStringLiteral("Export WAV audio"));
+        setObjectName(QStringLiteral("exportSettingsDialog"));
         auto *layout = new QVBoxLayout(this);
         auto *form = new QFormLayout;
-        m_format = new QComboBox(this);
-        m_format->addItem(QStringLiteral("WAV · 24-bit PCM"), QStringLiteral("wav"));
-        m_format->addItem(mp3EncodingAvailable() ? QStringLiteral("MP3") : QStringLiteral("MP3 (LAME not installed)"),
-                          QStringLiteral("mp3"));
         m_channels = new QComboBox(this);
+        m_channels->setObjectName(QStringLiteral("exportChannelsCombo"));
         m_channels->addItem(QStringLiteral("Stereo"), 2);
         m_channels->addItem(QStringLiteral("Mono"), 1);
         m_sampleRate = new QComboBox(this);
+        m_sampleRate->setObjectName(QStringLiteral("exportSampleRateCombo"));
         for (const int rate : {32000, 44100, 48000, 88200, 96000, 192000}) {
             m_sampleRate->addItem(QStringLiteral("%1 kHz").arg(rate / 1000.0, 0, 'g', 4), rate);
         }
         m_sampleRate->setCurrentIndex(2);
-        m_bitrate = new QComboBox(this);
-        for (const int bitrate : {96, 128, 160, 192, 224, 256, 320}) {
-            m_bitrate->addItem(QStringLiteral("%1 kbps").arg(bitrate), bitrate);
-        }
-        m_bitrate->setCurrentIndex(3);
-        form->addRow(QStringLiteral("Format"), m_format);
         form->addRow(QStringLiteral("Channels"), m_channels);
         form->addRow(QStringLiteral("Sample rate"), m_sampleRate);
-        form->addRow(QStringLiteral("MP3 bitrate"), m_bitrate);
         layout->addLayout(form);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
         connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         layout->addWidget(buttons);
-        connect(m_format, &QComboBox::currentIndexChanged, this, [this] {
-            const bool mp3 = m_format->currentData().toString() == QStringLiteral("mp3");
-            m_bitrate->setEnabled(mp3);
-            if (mp3 && !mp3EncodingAvailable()) {
-                m_format->setToolTip(QStringLiteral("Install the LGPL-licensed LAME development library and rebuild to enable MP3."));
-            }
-        });
-        m_bitrate->setEnabled(false);
     }
 
-    QString format() const { return m_format->currentData().toString(); }
     int channels() const { return m_channels->currentData().toInt(); }
     int sampleRate() const { return m_sampleRate->currentData().toInt(); }
-    int bitrate() const { return m_bitrate->currentData().toInt(); }
 
 private:
-    QComboBox *m_format = nullptr;
     QComboBox *m_channels = nullptr;
     QComboBox *m_sampleRate = nullptr;
-    QComboBox *m_bitrate = nullptr;
 };
 
 QString displayDuration(double seconds)
@@ -279,7 +261,8 @@ void MainWindow::createMenus()
     file->addSeparator();
     QAction *importCsvAction = file->addAction(QStringLiteral("Import CSV…"), this, &MainWindow::importCsv);
     importCsvAction->setObjectName(QStringLiteral("importCsvAction"));
-    file->addAction(QStringLiteral("&Export audio…"), this, &MainWindow::exportAudio);
+    QAction *exportAudioAction = file->addAction(QStringLiteral("&Export audio…"), this, &MainWindow::exportAudio);
+    exportAudioAction->setObjectName(QStringLiteral("exportAudioAction"));
     file->addSeparator();
     addShortcutAction(file, QStringLiteral("E&xit"), QKeySequence::Quit, [this] { close(); });
 
@@ -412,9 +395,7 @@ void MainWindow::createUi()
     connect(newChunkButton, &QPushButton::clicked, this, [this] { addChunk(m_selectedTrack); });
     connect(playButton, &QPushButton::clicked, this, &MainWindow::play);
     connect(fromStartButton, &QPushButton::clicked, this, [this] {
-        m_positionSeconds = 0.0;
-        m_timeline->setPosition(0.0);
-        updateStatus();
+        setMarkerPosition(0.0);
         play();
     });
     connect(pauseButton, &QPushButton::clicked, this, &MainWindow::pauseOrResume);
@@ -456,14 +437,11 @@ void MainWindow::createUi()
 void MainWindow::connectTimeline()
 {
     connect(m_timeline, &TimelineWidget::positionChanged, this, [this](double seconds) {
-        m_positionSeconds = std::min(seconds, pieceDurationSeconds(m_project));
-        updateStatus();
-        m_timeline->setPosition(m_positionSeconds);
+        setMarkerPosition(seconds);
     });
     connect(m_timeline, &TimelineWidget::sectionSelected, this, [this](double start, double end) {
-        m_positionSeconds = start;
         m_timeline->setSelection(start, end);
-        updateStatus();
+        setMarkerPosition(start);
     });
     connect(m_timeline, &TimelineWidget::trackSelected, this, [this](int trackIndex) {
         m_selectedTrack = trackIndex;
@@ -649,15 +627,13 @@ void MainWindow::exportAudio()
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
-    QString filter = dialog.format() == QStringLiteral("wav")
-        ? QStringLiteral("WAV audio (*.wav)") : QStringLiteral("MP3 audio (*.mp3)");
-    QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Export audio"), QString(), filter);
+    QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Export WAV audio"), QString(),
+                                                QStringLiteral("WAV audio (*.wav)"));
     if (path.isEmpty()) {
         return;
     }
-    const QString extension = dialog.format();
-    if (!path.endsWith(QLatin1Char('.') + extension, Qt::CaseInsensitive)) {
-        path += QLatin1Char('.') + extension;
+    if (!path.endsWith(QStringLiteral(".wav"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".wav");
     }
     if (QFileInfo::exists(path)
         && QMessageBox::question(this, QStringLiteral("Replace file?"),
@@ -672,13 +648,37 @@ void MainWindow::exportAudio()
     options.channels = dialog.channels();
     warnForAliasing(options.sampleRate);
     QString error;
-    const bool success = extension == QStringLiteral("wav")
-        ? exportWav(m_project, path, options, &error)
-        : exportMp3(m_project, path, options, dialog.bitrate(), &error);
+    QProgressDialog progressDialog(QStringLiteral("Rendering WAV audio…"), QStringLiteral("Cancel"), 0, 0, this);
+    progressDialog.setObjectName(QStringLiteral("exportProgressDialog"));
+    progressDialog.setWindowTitle(QStringLiteral("Export audio"));
+    progressDialog.setWindowModality(Qt::WindowModal);
+    progressDialog.setMinimumDuration(0);
+    progressDialog.setAutoClose(false);
+    progressDialog.setAutoReset(false);
+    progressDialog.show();
+    QCoreApplication::processEvents();
+
+    bool progressRangeSet = false;
+    const bool success = exportWav(m_project, path, options, &error,
+        [&progressDialog, &progressRangeSet](qint64 completedFrames, qint64 totalFrames) {
+            if (!progressRangeSet) {
+                progressDialog.setRange(0, static_cast<int>(std::max<qint64>(1, totalFrames)));
+                progressRangeSet = true;
+            }
+            progressDialog.setValue(static_cast<int>(completedFrames));
+            QCoreApplication::processEvents();
+            return !progressDialog.wasCanceled();
+        });
     if (!success) {
-        QMessageBox::critical(this, QStringLiteral("Export failed"), error);
+        const bool canceled = progressDialog.wasCanceled();
+        progressDialog.close();
+        if (!canceled) {
+            QMessageBox::critical(this, QStringLiteral("Export failed"), error);
+        }
         return;
     }
+    progressDialog.setValue(progressDialog.maximum());
+    progressDialog.close();
     statusBar()->showMessage(QStringLiteral("Exported %1").arg(QFileInfo(path).fileName()), 5000);
 }
 
@@ -863,6 +863,7 @@ void MainWindow::play()
         statusBar()->showMessage(QStringLiteral("Add a tone or rest before playback."), 3000);
         return;
     }
+    setMarkerPosition(m_positionSeconds);
     m_player.stop();
     m_playbackTimer->stop();
     m_wasPlaying = false;
@@ -916,9 +917,7 @@ void MainWindow::stopPlayback()
     m_playbackTimer->stop();
     m_wasPlaying = false;
     m_isPaused = false;
-    m_positionSeconds = 0.0;
-    m_timeline->setPosition(0.0);
-    updateStatus();
+    setMarkerPosition(0.0);
     updateTransportIcons();
 }
 
@@ -935,9 +934,7 @@ void MainWindow::seekTo(double seconds)
         m_isPaused = false;
     }
 
-    m_positionSeconds = target;
-    m_timeline->setPosition(target);
-    updateStatus();
+    setMarkerPosition(target);
     if (target >= duration || !wasPlaying) {
         if (target >= duration) {
             m_player.stop();
@@ -960,6 +957,15 @@ void MainWindow::seekTo(double seconds)
 void MainWindow::seekBy(double seconds)
 {
     seekTo(m_positionSeconds + seconds);
+}
+
+void MainWindow::setMarkerPosition(double seconds)
+{
+    m_positionSeconds = std::clamp(seconds, 0.0, pieceDurationSeconds(m_project));
+    m_timeline->setPosition(m_positionSeconds);
+    m_scrollArea->horizontalScrollBar()->setValue(
+        m_timeline->positionPixel() - m_scrollArea->viewport()->width() / 2);
+    updateStatus();
 }
 
 void MainWindow::updateTransportIcons()
@@ -985,9 +991,7 @@ void MainWindow::updatePlayback()
     if (!m_wasPlaying || m_isPaused) {
         return;
     }
-    m_positionSeconds = m_player.positionSeconds();
-    m_timeline->setPosition(m_positionSeconds);
-    updateStatus();
+    setMarkerPosition(m_player.positionSeconds());
     if (!m_player.isActive()) {
         if (m_project.wholePieceLoop) {
             m_positionSeconds = 0.0;
@@ -995,9 +999,7 @@ void MainWindow::updatePlayback()
         } else {
             m_wasPlaying = false;
             m_playbackTimer->stop();
-            m_positionSeconds = m_playbackEndSeconds;
-            m_timeline->setPosition(m_positionSeconds);
-            updateStatus();
+            setMarkerPosition(m_playbackEndSeconds);
             updateTransportIcons();
         }
     }
@@ -1086,7 +1088,6 @@ void MainWindow::showAbout()
     QMessageBox::about(this, QStringLiteral("About Hertzlocker"),
                        QStringLiteral("<b>Hertzlocker</b><br>Compose and play sine-wave tracks using values in hertz.<br><br>"
                                       "Built with <a href=\"https://www.qt.io/\">Qt 6</a> (LGPL/GPL options; module terms apply). "
-                                      "MP3 encoding uses the in-process <a href=\"https://lame.sourceforge.io/\">LAME</a> library when available (LGPL).<br>"
                                       "<a href=\"https://github.com/cmbsolver/hertzlocker\">Project repository</a><br>"
                                       "Licensed under GPLv3."));
 }

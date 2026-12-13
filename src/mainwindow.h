@@ -57,6 +57,7 @@ private:
     void stopPlayback();
     void seekTo(double seconds);
     void seekBy(double seconds);
+    void setMarkerPosition(double seconds);
     void updateTransportIcons();
     void updatePlayback();
     AudioRenderOptions renderOptions(bool useSelection) const;

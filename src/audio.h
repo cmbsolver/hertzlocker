@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QVector>
 
+#include <functional>
 #include <memory>
 
 struct AudioRenderOptions {
@@ -34,10 +35,8 @@ RepeatMapping makeRepeatMapping(double selectionStartSeconds, double selectionEn
                                 int repeatTotalPlays);
 QVector<float> renderAudio(const Project &project, const AudioRenderOptions &options);
 bool exportWav(const Project &project, const QString &path, const AudioRenderOptions &options,
-               QString *error = nullptr);
-bool exportMp3(const Project &project, const QString &path, const AudioRenderOptions &options,
-               int bitrateKbps, QString *error = nullptr);
-bool mp3EncodingAvailable();
+               QString *error = nullptr,
+               const std::function<bool(qint64 completedFrames, qint64 totalFrames)> &progress = {});
 
 class AudioPlayer {
 public:

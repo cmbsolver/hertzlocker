@@ -40,6 +40,11 @@ void TimelineWidget::setPosition(double seconds)
     update();
 }
 
+int TimelineWidget::positionPixel() const
+{
+    return LabelWidth + static_cast<int>(m_positionSeconds * PixelsPerSecond);
+}
+
 void TimelineWidget::setSelection(double startSeconds, double endSeconds)
 {
     if (endSeconds > startSeconds) {
@@ -293,7 +298,7 @@ void TimelineWidget::paintEvent(QPaintEvent *)
         selectionColor.setAlpha(70);
         painter.fillRect(QRect(left, HeaderHeight, std::max(1, right - left), height() - HeaderHeight), selectionColor);
     }
-    const int markerX = LabelWidth + static_cast<int>(m_positionSeconds * PixelsPerSecond);
+    const int markerX = positionPixel();
     painter.fillRect(QRect(markerX - 1, HeaderHeight, 3, height() - HeaderHeight), QColor(220, 55, 55, 190));
 }
 

@@ -2,8 +2,8 @@
 
 #include <QAudioFormat>
 #include <QAudioSink>
-#include <QFile>
 #include <QMediaDevices>
+#include <QSaveFile>
 
 #include <algorithm>
 #include <cmath>
@@ -11,15 +11,6 @@
 #include <functional>
 #include <limits>
 #include <utility>
-#include <vector>
-
-#if HERTZLOCKER_WITH_LAME
-#if __has_include(<lame/lame.h>)
-#include <lame/lame.h>
-#else
-#include <lame.h>
-#endif
-#endif
 
 namespace {
 
@@ -195,36 +186,33 @@ void setError(QString *error, const QString &message)
     }
 }
 
-void writeLittleEndian(QFile &file, quint32 value, int bytes)
+bool writeLittleEndian(QIODevice &file, quint32 value, int bytes)
 {
     char data[4];
     for (int index = 0; index < bytes; ++index) {
         data[index] = static_cast<char>((value >> (index * 8)) & 0xffU);
     }
-    file.write(data, bytes);
-}
-
-bool openExportFile(QFile &file, const QString &path, QString *error)
-{
-    file.setFileName(path);
-    if (!file.open(QIODevice::WriteOnly)) {
-        setError(error, file.errorString());
-        return false;
-    }
-    return true;
+    return file.write(data, bytes) == bytes;
 }
 
 bool writeRenderedBlocks(const Project &project, const AudioRenderOptions &options,
                          const RepeatMapping &mapping,
                          const std::function<bool(const QVector<float> &, QString *)> &writeBlock,
+                         const std::function<bool(qint64, qint64)> &progress,
                          QString *error)
 {
     const qint64 totalFrames = static_cast<qint64>(std::ceil(mapping.outputDurationSeconds * options.sampleRate));
+    if (progress && !progress(0, totalFrames)) {
+        return false;
+    }
     RenderContext renderer(project, options, mapping);
     for (qint64 firstFrame = 0; firstFrame < totalFrames; firstFrame += RenderBlockFrames) {
         const qint64 count = std::min(RenderBlockFrames, totalFrames - firstFrame);
         const QVector<float> samples = renderBlock(renderer, firstFrame, count);
         if (!writeBlock(samples, error)) {
+            return false;
+        }
+        if (progress && !progress(firstFrame + count, totalFrames)) {
             return false;
         }
     }
@@ -290,8 +278,12 @@ QVector<float> renderAudio(const Project &project, const AudioRenderOptions &opt
     return renderBlock(renderer, 0, frames);
 }
 
-bool exportWav(const Project &project, const QString &path, const AudioRenderOptions &options, QString *error)
+bool exportWav(const Project &project, const QString &path, const AudioRenderOptions &options, QString *error,
+               const std::function<bool(qint64, qint64)> &progress)
 {
+    if (error) {
+        error->clear();
+    }
     if (!validateOptions(project, options, error)) {
         return false;
     }
@@ -303,22 +295,28 @@ bool exportWav(const Project &project, const QString &path, const AudioRenderOpt
         return false;
     }
 
-    QFile file;
-    if (!openExportFile(file, path, error)) {
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        setError(error, file.errorString());
         return false;
     }
-    file.write("RIFF", 4);
-    writeLittleEndian(file, static_cast<quint32>(dataBytes + 36U), 4);
-    file.write("WAVEfmt ", 8);
-    writeLittleEndian(file, 16, 4);
-    writeLittleEndian(file, 1, 2);
-    writeLittleEndian(file, static_cast<quint32>(options.channels), 2);
-    writeLittleEndian(file, static_cast<quint32>(options.sampleRate), 4);
-    writeLittleEndian(file, static_cast<quint32>(options.sampleRate * options.channels * 3), 4);
-    writeLittleEndian(file, static_cast<quint32>(options.channels * 3), 2);
-    writeLittleEndian(file, 24, 2);
-    file.write("data", 4);
-    writeLittleEndian(file, static_cast<quint32>(dataBytes), 4);
+    const bool headerWritten = file.write("RIFF", 4) == 4
+        && writeLittleEndian(file, static_cast<quint32>(dataBytes + 36U), 4)
+        && file.write("WAVEfmt ", 8) == 8
+        && writeLittleEndian(file, 16, 4)
+        && writeLittleEndian(file, 1, 2)
+        && writeLittleEndian(file, static_cast<quint32>(options.channels), 2)
+        && writeLittleEndian(file, static_cast<quint32>(options.sampleRate), 4)
+        && writeLittleEndian(file, static_cast<quint32>(options.sampleRate * options.channels * 3), 4)
+        && writeLittleEndian(file, static_cast<quint32>(options.channels * 3), 2)
+        && writeLittleEndian(file, 24, 2)
+        && file.write("data", 4) == 4
+        && writeLittleEndian(file, static_cast<quint32>(dataBytes), 4);
+    if (!headerWritten) {
+        setError(error, file.errorString());
+        file.cancelWriting();
+        return false;
+    }
 
     const bool success = writeRenderedBlocks(project, options, mapping,
         [&file](const QVector<float> &samples, QString *writeError) {
@@ -336,96 +334,25 @@ bool exportWav(const Project &project, const QString &path, const AudioRenderOpt
                 return false;
             }
             return true;
-        }, error);
-    if (!success || file.error() != QFileDevice::NoError) {
-        if (success) {
-            setError(error, file.errorString());
-        }
-        return false;
-    }
-    return true;
-}
-
-bool mp3EncodingAvailable()
-{
-#if HERTZLOCKER_WITH_LAME
-    return true;
-#else
-    return false;
-#endif
-}
-
-bool exportMp3(const Project &project, const QString &path, const AudioRenderOptions &options,
-               int bitrateKbps, QString *error)
-{
-#if HERTZLOCKER_WITH_LAME
-    if (!validateOptions(project, options, error)) {
-        return false;
-    }
-    if (bitrateKbps < 32 || bitrateKbps > 320) {
-        setError(error, QStringLiteral("MP3 bitrate must be between 32 and 320 kbps."));
-        return false;
-    }
-    if (options.sampleRate != 32000 && options.sampleRate != 44100 && options.sampleRate != 48000) {
-        setError(error, QStringLiteral("LAME MP3 encoding supports 32, 44.1, or 48 kHz; choose another rate."));
-        return false;
-    }
-
-    QFile file;
-    if (!openExportFile(file, path, error)) {
-        return false;
-    }
-    lame_t encoder = lame_init();
-    if (!encoder) {
-        setError(error, QStringLiteral("Could not initialize the in-process LAME encoder."));
-        return false;
-    }
-    lame_set_num_channels(encoder, options.channels);
-    lame_set_in_samplerate(encoder, options.sampleRate);
-    lame_set_brate(encoder, bitrateKbps);
-    lame_set_quality(encoder, 2);
-    if (lame_init_params(encoder) < 0) {
-        lame_close(encoder);
-        setError(error, QStringLiteral("The selected MP3 encoding settings are not supported."));
-        return false;
-    }
-    const RepeatMapping mapping = mappingFor(project, options);
-    const bool success = writeRenderedBlocks(project, options, mapping,
-        [encoder, &file, &options](const QVector<float> &samples, QString *writeError) {
-            const int frames = static_cast<int>(samples.size() / options.channels);
-            std::vector<short> pcm(samples.size());
-            for (qsizetype index = 0; index < samples.size(); ++index) {
-                pcm[static_cast<size_t>(index)] = static_cast<short>(
-                    std::lrint(std::clamp(static_cast<double>(samples.at(index)), -1.0, 1.0) * 32767.0));
-            }
-            std::vector<unsigned char> encoded(static_cast<size_t>(frames * 5 / 4 + 7200));
-            const int encodedBytes = lame_encode_buffer_interleaved(
-                encoder, pcm.data(), frames, encoded.data(), static_cast<int>(encoded.size()));
-            if (encodedBytes < 0 || file.write(reinterpret_cast<const char *>(encoded.data()), encodedBytes) != encodedBytes) {
-                setError(writeError, encodedBytes < 0 ? QStringLiteral("LAME failed to encode audio.") : file.errorString());
-                return false;
-            }
-            return true;
-        }, error);
-    if (success) {
-        std::vector<unsigned char> tail(7200);
-        const int tailBytes = lame_encode_flush(encoder, tail.data(), static_cast<int>(tail.size()));
-        if (tailBytes < 0 || file.write(reinterpret_cast<const char *>(tail.data()), tailBytes) != tailBytes) {
-            setError(error, tailBytes < 0 ? QStringLiteral("LAME failed to finish the MP3 stream.") : file.errorString());
-            lame_close(encoder);
+        }, progress, error);
+    if (!success) {
+        if (!error || error->isEmpty()) {
+            file.cancelWriting();
             return false;
         }
+        file.cancelWriting();
+        return false;
     }
-    lame_close(encoder);
-    return success;
-#else
-    Q_UNUSED(project)
-    Q_UNUSED(path)
-    Q_UNUSED(options)
-    Q_UNUSED(bitrateKbps)
-    setError(error, QStringLiteral("MP3 export is unavailable because the LGPL LAME development library was not found at build time."));
-    return false;
-#endif
+    if (file.error() != QFileDevice::NoError) {
+        setError(error, file.errorString());
+        file.cancelWriting();
+        return false;
+    }
+    if (!file.commit()) {
+        setError(error, file.errorString());
+        return false;
+    }
+    return true;
 }
 
 class AudioPlayer::Stream final : public QIODevice {

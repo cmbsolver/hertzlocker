@@ -21,12 +21,17 @@
 #include <QMenuBar>
 #include <QPalette>
 #include <QPushButton>
+#include <QProgressDialog>
 #include <QSettings>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSlider>
 #include <QStyle>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtTest>
+
+#include <algorithm>
 
 class ThemeTests : public QObject {
     Q_OBJECT
@@ -42,6 +47,7 @@ private slots:
     void mainWindowCanChooseChunkTrackAndAddFromTrackMenu();
     void mainWindowCanImportCsv();
     void transportButtonsNavigateMarkerAndRefreshIcons();
+    void mainWindowExportsWavWithProgressAndCancellation();
 };
 
 void ThemeTests::preferenceLoadsAndPaletteSwitches()
@@ -663,6 +669,9 @@ void ThemeTests::transportButtonsNavigateMarkerAndRefreshIcons()
     chunk.beats = 120.0;
     track.chunks.append(chunk);
     project.tracks.append(track);
+    for (int trackIndex = 1; trackIndex < 20; ++trackIndex) {
+        project.tracks.append(Track{});
+    }
     const QString projectPath = directory.filePath(QStringLiteral("transport.json"));
     QFile projectFile(projectPath);
     QVERIFY(projectFile.open(QIODevice::WriteOnly));
@@ -737,11 +746,30 @@ void ThemeTests::transportButtonsNavigateMarkerAndRefreshIcons()
 
     auto *timeline = window.findChild<TimelineWidget *>();
     auto *counter = window.findChild<QLabel *>(QStringLiteral("positionCounter"));
+    auto *scrollArea = window.findChild<QScrollArea *>();
     QVERIFY(timeline);
     QVERIFY(counter);
+    QVERIFY(scrollArea);
+    auto *horizontalScrollBar = scrollArea->horizontalScrollBar();
+    auto *verticalScrollBar = scrollArea->verticalScrollBar();
+    QVERIFY(verticalScrollBar->maximum() > 0);
+    verticalScrollBar->setValue(75);
+    const int verticalPosition = verticalScrollBar->value();
+    const auto expectedHorizontalPosition = [timeline, scrollArea, horizontalScrollBar] {
+        return std::clamp(timeline->positionPixel() - scrollArea->viewport()->width() / 2,
+                          horizontalScrollBar->minimum(), horizontalScrollBar->maximum());
+    };
     QCOMPARE(counter->text(), QStringLiteral("Position 00:00.000 / 01:00.000"));
 
+    QTest::mouseClick(timeline, Qt::LeftButton, Qt::NoModifier, QPoint(240 + 25 * 120, 45));
+    QCOMPARE(counter->text(), QStringLiteral("Position 00:25.000 / 01:00.000"));
+    QCOMPARE(horizontalScrollBar->value(), expectedHorizontalPosition());
+    QCOMPARE(verticalScrollBar->value(), verticalPosition);
+
     timeline->sectionSelected(10.0, 20.0);
+    QCOMPARE(counter->text(), QStringLiteral("Position 00:10.000 / 01:00.000"));
+    QCOMPARE(horizontalScrollBar->value(), expectedHorizontalPosition());
+    QCOMPARE(verticalScrollBar->value(), verticalPosition);
     auto *back30 = window.findChild<QPushButton *>(QStringLiteral("back30Button"));
     auto *back1 = window.findChild<QPushButton *>(QStringLiteral("back1Button"));
     auto *forward1 = window.findChild<QPushButton *>(QStringLiteral("forward1Button"));
@@ -751,6 +779,7 @@ void ThemeTests::transportButtonsNavigateMarkerAndRefreshIcons()
     QVERIFY(back30 && back1 && forward1 && forward30 && toStart && toEnd);
     forward1->click();
     QCOMPARE(counter->text(), QStringLiteral("Position 00:11.000 / 01:00.000"));
+    QCOMPARE(horizontalScrollBar->value(), expectedHorizontalPosition());
     QVERIFY(timeline->hasSelection());
     QCOMPARE(timeline->selectionStartSeconds(), 10.0);
     QCOMPARE(timeline->selectionEndSeconds(), 20.0);
@@ -774,9 +803,21 @@ void ThemeTests::transportButtonsNavigateMarkerAndRefreshIcons()
     QCOMPARE(counter->text(), QStringLiteral("Position 01:00.000 / 01:00.000"));
     toStart->click();
     QCOMPARE(counter->text(), QStringLiteral("Position 00:00.000 / 01:00.000"));
+    QCOMPARE(horizontalScrollBar->value(), horizontalScrollBar->minimum());
     toEnd->click();
     QCOMPARE(counter->text(), QStringLiteral("Position 01:00.000 / 01:00.000"));
+    QCOMPARE(horizontalScrollBar->value(), horizontalScrollBar->maximum());
     QVERIFY(timeline->hasSelection());
+
+    horizontalScrollBar->setValue(horizontalScrollBar->minimum() + 300);
+    verticalScrollBar->setValue(verticalScrollBar->minimum() + 125);
+    const int manualHorizontalPosition = horizontalScrollBar->value();
+    const int manualVerticalPosition = verticalScrollBar->value();
+    auto *volumeSlider = timeline->findChild<QSlider *>(QStringLiteral("trackVolumeSlider_0"));
+    QVERIFY(volumeSlider);
+    volumeSlider->setValue(volumeSlider->value() - 10);
+    QCOMPARE(horizontalScrollBar->value(), manualHorizontalPosition);
+    QCOMPARE(verticalScrollBar->value(), manualVerticalPosition);
 
     window.findChild<QPushButton *>(QStringLiteral("playButton"))->setIcon(QIcon());
     controller.setAppearance(ThemeController::Appearance::Dark);
@@ -786,6 +827,139 @@ void ThemeTests::transportButtonsNavigateMarkerAndRefreshIcons()
         QVERIFY(!button->icon().isNull());
     }
     controller.setAppearance(ThemeController::Appearance::System);
+}
+
+void ThemeTests::mainWindowExportsWavWithProgressAndCancellation()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QSettings settings(directory.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+
+    Project project;
+    project.tempoBpm = 60.0;
+    Track track;
+    track.chunks = {{440.0, 6.0, false, false}};
+    project.tracks.append(track);
+    const QString projectPath = directory.filePath(QStringLiteral("export-project.json"));
+    QFile projectFile(projectPath);
+    QVERIFY(projectFile.open(QIODevice::WriteOnly));
+    const QByteArray projectData = saveProject(project);
+    QCOMPARE(projectFile.write(projectData), projectData.size());
+    projectFile.close();
+
+    auto &application = *qobject_cast<QApplication *>(QCoreApplication::instance());
+    ThemeController controller(application, settings);
+    MainWindow window(controller);
+    window.show();
+    QCoreApplication::processEvents();
+
+    QAction *openAction = nullptr;
+    for (QAction *menuAction : window.menuBar()->actions()) {
+        if (menuAction->menu()) {
+            for (QAction *action : menuAction->menu()->actions()) {
+                if (action->text() == QStringLiteral("&Open…")) {
+                    openAction = action;
+                    break;
+                }
+            }
+        }
+    }
+    QVERIFY(openAction);
+    QString dialogError;
+    QTimer::singleShot(0, &window, [&dialogError, projectPath] {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        if (!dialog) {
+            dialogError = QStringLiteral("Project file dialog was not available.");
+            return;
+        }
+        dialog->selectFile(projectPath);
+        QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+    });
+    openAction->trigger();
+    QVERIFY2(dialogError.isEmpty(), qPrintable(dialogError));
+
+    auto *exportAction = window.findChild<QAction *>(QStringLiteral("exportAudioAction"));
+    QVERIFY(exportAction);
+    QTimer progressPoll;
+    progressPoll.setInterval(1);
+    bool sawProgress = false;
+    bool sawProgressUpdate = false;
+    bool cancelWhenUpdated = false;
+    connect(&progressPoll, &QTimer::timeout, &window, [&] {
+        auto *dialog = qobject_cast<QProgressDialog *>(QApplication::activeModalWidget());
+        if (!dialog) {
+            for (QWidget *widget : QApplication::topLevelWidgets()) {
+                auto *candidate = qobject_cast<QProgressDialog *>(widget);
+                if (candidate && candidate->isVisible()) {
+                    dialog = candidate;
+                    break;
+                }
+            }
+        }
+        if (!dialog || !dialog->isVisible()) {
+            return;
+        }
+        sawProgress = true;
+        if (dialog->value() > 0) {
+            sawProgressUpdate = true;
+            if (cancelWhenUpdated) {
+                dialog->cancel();
+            }
+        }
+    });
+
+    const auto exportTo = [&](const QString &path, bool cancel) {
+        dialogError.clear();
+        sawProgress = false;
+        sawProgressUpdate = false;
+        cancelWhenUpdated = cancel;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            const auto combos = dialog ? dialog->findChildren<QComboBox *>() : QList<QComboBox *>{};
+            auto *channels = dialog ? dialog->findChild<QComboBox *>(QStringLiteral("exportChannelsCombo")) : nullptr;
+            auto *sampleRate = dialog ? dialog->findChild<QComboBox *>(QStringLiteral("exportSampleRateCombo")) : nullptr;
+            auto *buttons = dialog ? dialog->findChild<QDialogButtonBox *>() : nullptr;
+            bool mentionsMp3 = false;
+            if (dialog) {
+                for (QLabel *label : dialog->findChildren<QLabel *>()) {
+                    mentionsMp3 = mentionsMp3 || label->text().contains(QStringLiteral("MP3"), Qt::CaseInsensitive);
+                }
+            }
+            if (!dialog || dialog->objectName() != QStringLiteral("exportSettingsDialog")
+                || combos.size() != 2 || !channels || !sampleRate || !buttons || mentionsMp3) {
+                dialogError = QStringLiteral("Export settings were not WAV-only.");
+                if (dialog) {
+                    dialog->reject();
+                }
+                return;
+            }
+            sampleRate->setCurrentIndex(0);
+            QTimer::singleShot(0, &window, [&dialogError, path] {
+                auto *saveDialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+                if (!saveDialog) {
+                    dialogError = QStringLiteral("Export file dialog was not available.");
+                    return;
+                }
+                saveDialog->selectFile(path);
+                QMetaObject::invokeMethod(saveDialog, "accept", Qt::DirectConnection);
+            });
+            progressPoll.start();
+            buttons->button(QDialogButtonBox::Ok)->click();
+        });
+        exportAction->trigger();
+        progressPoll.stop();
+        return dialogError.isEmpty() && sawProgress && sawProgressUpdate;
+    };
+
+    const QString canceledPath = directory.filePath(QStringLiteral("cancelled.wav"));
+    QVERIFY(exportTo(canceledPath, true));
+    QVERIFY(!QFile::exists(canceledPath));
+
+    const QString completedPath = directory.filePath(QStringLiteral("completed.wav"));
+    QVERIFY(exportTo(completedPath, false));
+    QFile completedFile(completedPath);
+    QVERIFY(completedFile.open(QIODevice::ReadOnly));
+    QCOMPARE(completedFile.read(4), QByteArrayLiteral("RIFF"));
 }
 
 QTEST_MAIN(ThemeTests)

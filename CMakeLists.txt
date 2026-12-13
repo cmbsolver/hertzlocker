@@ -16,9 +16,6 @@ if(BUILD_TESTING)
     find_package(Qt6 6.11.2 EXACT REQUIRED COMPONENTS Test)
 endif()
 
-find_path(LAME_INCLUDE_DIR NAMES lame/lame.h lame.h)
-find_library(LAME_LIBRARY NAMES mp3lame)
-
 add_library(hertzlocker_core
     src/csvimport.cpp
     src/project.cpp
@@ -26,14 +23,6 @@ add_library(hertzlocker_core
 )
 target_include_directories(hertzlocker_core PUBLIC src)
 target_link_libraries(hertzlocker_core PUBLIC Qt6::Core Qt6::Multimedia)
-if(LAME_INCLUDE_DIR AND LAME_LIBRARY)
-    target_include_directories(hertzlocker_core PRIVATE ${LAME_INCLUDE_DIR})
-    target_link_libraries(hertzlocker_core PRIVATE ${LAME_LIBRARY})
-    target_compile_definitions(hertzlocker_core PRIVATE HERTZLOCKER_WITH_LAME=1)
-else()
-    target_compile_definitions(hertzlocker_core PRIVATE HERTZLOCKER_WITH_LAME=0)
-    message(STATUS "LAME development files not found; in-process MP3 encoding will be unavailable")
-endif()
 
 add_library(hertzlocker_ui
     src/mainwindow.cpp
